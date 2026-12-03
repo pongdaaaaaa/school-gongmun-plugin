@@ -105,6 +105,7 @@ import datetime
 import difflib
 import html
 import json
+import time
 import os
 import re
 import shutil
@@ -925,7 +926,7 @@ import atexit  # noqa: E402
 atexit.register(HANGUL.close)
 
 
-def render_hangul(path):
+def render_hangul(path, images=True):
     """한글로 PDF를 만들어 쪽 그림 + 줄 위치를 얻는다(실제 한글 조판 그대로).
     한글은 프로세스마다 하나만 켜 두고 다시 쓴다(HANGUL)."""
     import base64
@@ -972,7 +973,7 @@ def render_hangul(path):
                 break
             clip = fitz.Rect(x_lo, 0, x_hi, H)
             w, h = x_hi - x_lo, H
-            png = pg.get_pixmap(dpi=144, clip=clip).tobytes("png")
+            png = pg.get_pixmap(dpi=144, clip=clip).tobytes("png") if images else b""   # 쪽 맞춤(fit)은 줄 위치만 쓴다
             lines = []
             for (x0, y0, x1, y1), tx in raw:
                 cx = (x0 + x1) / 2
@@ -1433,7 +1434,9 @@ def _apply_layout(src, dst, deltas, line_scale=1.0, font_scale=1.0, keep_next=()
 
 def _measure(path, paras):
     """한글 조판으로(한글이 없으면 rhwp로) 문단별 줄 수·마지막 줄 비율, 쪽 수, 낱말 잘림·홀로 남은 제목을 잰다."""
-    pages = render_hangul(path) if hangul_available() else render_rhwp(path)
+    global MEASURES
+    MEASURES += 1
+    pages = render_hangul(path, images=False) if hangul_available() else render_rhwp(path)
     attach_pids(pages, paras)
     rows = {}
     for n, p in enumerate(pages):
@@ -1465,6 +1468,7 @@ def _measure(path, paras):
 
 
 LAST_FILL = []
+MEASURES = 0   # fit 한 번에 조판을 몇 번 다시 쟀는지(윈도우 한글 확정 시간 보기용)
 
 
 def set_page_break(path, pid, on=True):
@@ -1577,8 +1581,12 @@ def cmd_fit(path, target_pages=None, shrink=False, report_only=False):
     engine = "hangul" if hangul_available() else ("rhwp" if rhwp_ready() else None)
     if not engine:
         return {"ok": False, "reason": "한글도 rhwp(Node.js)도 없어 쪽 다듬기를 할 수 없습니다. 한글에서 직접 확인해 주세요."}
+    global MEASURES
+    MEASURES = 0
+    t0 = time.time()
     res = _cmd_fit(path, target_pages, shrink, report_only)
     res["engine"] = engine
+    res["measures"], res["sec"] = MEASURES, round(time.time() - t0, 1)
     if engine == "rhwp":
         res["engine_note"] = "한글이 없어 rhwp로 쟀습니다(실제 한글과 줄이 조금 다를 수 있음). 쪽수가 넘치지 않는 쪽으로 맞춥니다."
     return res
