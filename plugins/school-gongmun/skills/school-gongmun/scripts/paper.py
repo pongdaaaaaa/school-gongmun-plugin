@@ -17,6 +17,8 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         {"blocks": ["p3", {"from": "p8", "text": "…", "texts": {"p9": "…"}, "table": {"rows": [[…]]}, "keep": true, "break": true}],
          "drop_other_sections": true, "header_texts": {"p34": "머리말 글"}}
         keep: 다음 내용과 같은 쪽에. 머리말·꼬리말은 블록을 빼도 남고, 쓰지 않는 양식 그림은 지운다.
+        "suggest": true인 블록은 넣은 글에 바로 노란 「제안」 표시(suggest를 따로 부르지 않음).
+        결과에 새 pid 목록(paras)과 rhwp 쪽수(layout.body_pages)가 함께 나온다 — 따로 paras·fit --report를 부르지 않는다.
         블록마다 "align": "c|l|r|j", "bold": true/false, "pt": 12 (그 줄만). 글에 \\n을 넣으면 같은 모양 문단 여러 줄.
         표가 없는 블록에 "table"을 주면 기본 표 디자인을 이 문서 본문 글꼴로 만들어 넣는다(양식에 표가 없을 때).
     python paper.py table <작업본.hwpx> <표 안 pid> @표.json
@@ -28,6 +30,8 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         문단 글자 바꾸기. 글자 단위로 비교해 그대로인 부분은 원래 모양(굵게 등)을 지키고,
         새로 들어간 글자는 바로 앞 글자의 모양을 따른다. 여러 문단을 한 번에.
         paras 결과의 "look"(정렬·글꼴·크기·굵게)을 보고 그 자리 역할에 맞는 문단을 고른다(빈 간격 줄에 본문을 넣지 않기).
+        열쇠에 pid 대신 문단 안의 글 조각을 써도 된다({"일시: ○○": "일시: 2027. 3. 5.(금)"}) — 하나로 찾아질 때만 바꾸고, 아니면 ambiguous.
+        --pages: 바꾼 뒤 rhwp 쪽수(layout), --paras: 바뀐 pid 목록을 결과에 함께.
     python paper.py clone <작업본.hwpx> <pid> "새 글" [--before]
         그 문단을 복제해 바로 뒤(앞)에 넣고 글을 채운다. 목록 항목을 늘릴 때.
     python paper.py delete <작업본.hwpx> <pid> [<pid> …] [--force]
@@ -1131,6 +1135,44 @@ def render_rhwp(path):
         out.append({"ratio": p["h"] / p["w"], "img": "data:image/svg+xml;base64," + base64.b64encode(p["svg"].encode("utf-8")).decode(),
                     "lines": p["lines"]})
     return out
+
+
+def quick_pages(path, paras=None):
+    """rhwp로 쪽수만 빨리(0.5초 안팎). 초안을 짜면서 넘치는지 바로 보려고 arrange·set 결과에 붙인다."""
+    try:
+        if paras is None:
+            paras = model(path)[2]
+        pages = render_rhwp(path)
+        lp = attach_pids(pages, paras)
+        import checks as _ck
+        try:
+            body = _ck.body_page_count(len(pages), paras, lp)
+        except Exception:  # noqa: BLE001
+            body = len(pages)
+        fill = round(max([l["y"] + l["h"] for l in pages[body - 1]["lines"] if l["y"] < 0.93] or [0]), 2) if body else 0
+        return {"pages": len(pages), "body_pages": body, "last_body_fill": fill, "engine": "rhwp"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)[:120]}
+
+
+def short_paras(paras):
+    """빈 문단을 뺀 [pid, 글] 목록(arrange·set 뒤 paras를 따로 부르지 않아도 되게)."""
+    return [[p["pid"], p["text"][:80]] for p in paras if NORM.sub("", p["text"])]
+
+
+def resolve_text_keys(paras, changes):
+    """set의 열쇠가 pid가 아니라 글 조각이면 그 글이 든 문단 하나를 찾는다(여럿이거나 없으면 그대로 남겨 missing으로)."""
+    out, amb = {}, []
+    for k, v in changes.items():
+        if re.fullmatch(r"p\d+", k):
+            out[k] = v
+            continue
+        hit = [p["pid"] for p in paras if k in p["text"]] or [p["pid"] for p in paras if NORM.sub("", k) and NORM.sub("", k) in NORM.sub("", p["text"])]
+        if len(hit) == 1:
+            out[hit[0]] = v
+        else:
+            amb.append({"key": k, "found": hit[:5]})
+    return out, amb
 
 
 def build_view(path, paras, exact=False):
@@ -2535,15 +2577,40 @@ def main():
                 arg = open(arg.lstrip("@"), encoding="utf-8-sig").read()
             spec = json.loads(arg)
             res = blocks.cmd_table(path, a[2], spec) if cmd == "table" else blocks.cmd_arrange(path, spec)
+            if cmd == "arrange" and res.get("ok"):
+                ps_ = model(path)[2]
+                sg = [t for e in spec.get("blocks", []) if isinstance(e, dict) and e.get("suggest")
+                      for t in ([e.get("text")] if e.get("text") else []) + list((e.get("texts") or {}).values())]
+                sg = [ln for t in sg for ln in str(t).split("\n") if NORM.sub("", ln)]
+                if sg:   # 보강 블록에 "suggest": true면 따로 suggest를 부르지 않아도 노란 제안 표시
+                    have = {NORM.sub("", p["text"]): p["text"] for p in ps_}
+                    cur = load_suggestions(path)
+                    cur += [have[NORM.sub("", t)] for t in sg if NORM.sub("", t) in have and have[NORM.sub("", t)] not in cur]
+                    os.makedirs(os.path.dirname(_sugg_path(path)), exist_ok=True)
+                    json.dump(cur, open(_sugg_path(path), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+                    res["suggested"] = len(cur)
+                res["paras"] = short_paras(ps_)
+                res["layout"] = quick_pages(path, ps_)
+                res["note"] = "뼈대를 새로 짰습니다. 아래 paras가 새 pid입니다(따로 paras를 부르지 않아도 됨). layout.body_pages로 넘침을 보세요."
     elif cmd == "set":
         arg = a[2]
         if arg.startswith("@") or (os.path.exists(arg) and arg.lower().endswith(".json")):
             arg = open(arg.lstrip("@"), encoding="utf-8-sig").read()
         ch_ = json.loads(arg)
-        before_n = len(model(path)[2])
+        paras0 = model(path)[2]
+        before_n = len(paras0)
+        ch_, amb = resolve_text_keys(paras0, ch_)
         missing = set_texts(path, ch_)
-        res = {"ok": not missing, "missing": missing}
-        grew = len(model(path)[2]) - before_n
+        res = {"ok": not missing and not amb, "missing": missing}
+        if amb:
+            res["ambiguous"] = amb
+            res["ambiguous_note"] = "글 조각으로 찾은 문단이 없거나 여럿입니다. 더 긴 조각이나 pid로 주세요."
+        paras1 = model(path)[2]
+        if "--pages" in a:
+            res["layout"] = quick_pages(path, paras1)
+        if "--paras" in a:
+            res["paras"] = short_paras(paras1)
+        grew = len(paras1) - before_n
         if grew:   # 줄바꿈으로 문단이 늘면 뒤쪽 번호가 밀린다(옛 번호로 이어서 지우면 엉뚱한 문단이 지워진다)
             res["note"] = f"줄바꿈으로 문단이 {grew}개 늘어 그 뒤 pid가 밀렸습니다. 이어서 다른 명령을 쓰기 전에 paras로 다시 확인하세요."
     elif cmd == "clone":
