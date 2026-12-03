@@ -16,6 +16,7 @@
 - arrange의 `texts`로 바꾼 칸에 양식의 옛 하이퍼링크(보라 밑줄)가 남던 것. arrange 결과 `paras`에 표 칸 위치.
 - outline이 머리말 문단을 `inner`에 넣어 texts로 바꾸려다 오류 나던 것(머리말은 언제나 `header_texts`).
 - 의견에 고정 사항의 새 값을 직접 적었으면 묻지 않고 고정.json을 고친다(serve 안내와 SKILL이 엇갈렸음). 확정 안내를 finalize → verify → finish로 통일. suggest 결과를 `marked`·`suggested_total`로.
+- (회의록 흐름 시험) outline이 큰 표의 칸 글을 10개에서 끊어 paras를 또 부르던 것(80개까지). finish가 검토 화면을 25초 기다리던 것을 12초로. 서명부 행 수(이름을 알면 인원 + 빈 행 2개) 안내 통일, 기본 회의록 attach_from.
 - `scripts/selftest.py`: 사람 손 없이 초안 → 그림 → 확정 → 마무리를 돌려 시간과 통과 여부를 JSON으로(맥 2.5초).
 - 첫 초안 빠르게: `arrange` 결과에 새 pid 목록·rhwp 쪽수(`layout`)를 함께 내고, 블록에 `"suggest": true`면 바로 제안 표시. `set`은 글 조각으로 문단 찾기, `--pages`·`--paras`. SKILL에 「빠른 길(명령 3~4번)」.
 

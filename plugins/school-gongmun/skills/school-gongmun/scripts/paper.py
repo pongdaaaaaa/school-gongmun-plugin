@@ -2573,7 +2573,7 @@ def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False):
     return out
 
 
-def cmd_finish(path, final, keep=False, wait_s=25):
+def cmd_finish(path, final, keep=False, wait_s=12):
     """확정 뒤 마무리: 작업기록.html을 만들고, 작업 중 생긴 파일(시안 폴더·요청.md)은 휴지통으로, 탐색기로 폴더를 연다.
     사용자의 자료(폴더에 원래 있던 파일)는 건드리지 않는다. 열려 있는 검토 화면에는 「완성」을 알린다."""
     import time as _t
