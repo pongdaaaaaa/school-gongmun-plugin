@@ -1086,15 +1086,64 @@ def analyze(pages, paras, looks=None):
     return splits, orphans
 
 
+RHWP_VER = "0.9.1"
+RHWP_HOME = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.cache"), "5e-gongmun")
+
+
+def rhwp_ready(install=True):
+    """rhwp(@rhwp/core)가 깔려 있는지. 없으면 처음 한 번 사용자 캐시 폴더에 깐다(약 33MB, 인터넷 필요)."""
+    node = shutil.which("node")
+    if not node:
+        return None
+    if os.path.exists(os.path.join(RHWP_HOME, "node_modules", "@rhwp", "core", "rhwp_bg.wasm")):
+        return node
+    npm = shutil.which("npm")
+    if not (install and npm):
+        return None
+    os.makedirs(RHWP_HOME, exist_ok=True)
+    subprocess.run([npm, "install", "--prefix", RHWP_HOME, "--no-audit", "--no-fund", "--silent", f"@rhwp/core@{RHWP_VER}"],
+                   capture_output=True, text=True, timeout=300)
+    return node if os.path.exists(os.path.join(RHWP_HOME, "node_modules", "@rhwp", "core", "rhwp_bg.wasm")) else None
+
+
+def render_rhwp(path):
+    """한글이 없는 PC에서 rhwp로 쪽 그림 + 줄 위치(한글 조판 결과와 같은 꼴)."""
+    import base64
+    node = rhwp_ready()
+    if not node:
+        raise RuntimeError("rhwp를 쓸 수 없습니다(Node.js·npm 필요)")
+    infos, data = hx.load(path)
+    strip_lineseg(data)   # 옛 줄 배치 캐시를 지워 지금 글로 다시 배치하게
+    tmpdir = tempfile.mkdtemp(prefix="gongmun-rhwp-")
+    tmp = os.path.join(tmpdir, "r.hwpx")
+    hx.save(tmp, infos, data)
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "bin", "rhwp-render.mjs")
+    r = subprocess.run([node, script, tmp, RHWP_HOME], capture_output=True, text=True, encoding="utf-8", timeout=180)
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise RuntimeError("rhwp 그리기 실패: " + (r.stderr or "")[-300:])
+    out = []
+    for p in json.loads(r.stdout)["pages"]:
+        out.append({"ratio": p["h"] / p["w"], "img": "data:image/svg+xml;base64," + base64.b64encode(p["svg"].encode("utf-8")).decode(),
+                    "lines": p["lines"]})
+    return out
+
+
 def build_view(path, paras):
-    """화면용 쪽 데이터. 한글이 있으면 한글 조판(정확), 없으면 kordoc 그림(근사)."""
+    """화면용 쪽 데이터. 한글이 있으면 한글 조판(정확), 없으면 rhwp(실제에 가까움), 그것도 안 되면 kordoc(근사)."""
     if hangul_available():
         try:
             pages = render_hangul(path)
             line_page = attach_pids(pages, paras)
             return {"kind": "hangul", "pages": pages}, line_page
-        except Exception as e:  # 한글 자동화 실패 시 kordoc으로
-            sys.stderr.write(f"한글 그리기 실패, kordoc으로 그립니다: {e}\n")
+        except Exception as e:  # 한글 자동화 실패 시 rhwp·kordoc으로
+            sys.stderr.write(f"한글 그리기 실패, 다른 방법으로 그립니다: {e}\n")
+    try:
+        pages = render_rhwp(path)
+        line_page = attach_pids(pages, paras)
+        return {"kind": "rhwp", "pages": pages}, line_page
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"rhwp 그리기 실패, kordoc으로 그립니다: {e}\n")
     svg, _ = render(path)
     svg, line_page = link(svg, paras)
     return {"kind": "kordoc", "svg": svg}, line_page
@@ -1866,7 +1915,7 @@ class Session:
         else:
             view, line_page = build_view(self.path, paras)
             self._view_cache = (key, (view, line_page))
-        pages = len(view["pages"]) if view["kind"] == "hangul" else len(re.findall(r'<g data-page="', view["svg"]))
+        pages = len(view["pages"]) if view["kind"] in ("hangul", "rhwp") else len(re.findall(r'<g data-page="', view["svg"]))
         fixed = self.fixed()
         warnings, unfilled = check(paras, fixed)
         if view["kind"] == "hangul":
@@ -1884,7 +1933,9 @@ class Session:
         except Exception:  # noqa: BLE001
             body = pages
         extra = f"(붙임 {pages - body}쪽 별도)" if body < pages else ""
-        if view["kind"] != "hangul":
+        if view["kind"] == "rhwp":
+            extra += "(한글 없이 rhwp로 잰 쪽수 — 실제 한글과 조금 다를 수 있음)"
+        elif view["kind"] != "hangul":
             extra += "(근사 그림 기준이라 실제 한글 쪽수와 다를 수 있음 — 이 경고만 보고 내용을 줄이지 말 것)"
         if m and body > int(m.group()):
             warnings.append(f"고정 사항 쪽수 {m.group()}쪽인데 지금 본문 {body}쪽입니다{extra}(확정 때 맞춥니다)")
@@ -2158,7 +2209,9 @@ def cmd_ready(work):
         except Exception as e:  # noqa: BLE001
             add("한글 자동화", False, f"{type(e).__name__}: {e}")
     else:
-        add("한글 자동화(이 PC엔 한글 없음)", True, "근사 그림으로 보여 줍니다. 쪽수·줄바꿈이 실제와 다를 수 있어, 쪽 다듬기(fit)는 한글이 있는 PC에서만 됩니다")
+        ok = bool(rhwp_ready(install=True))   # 처음 한 번 rhwp(약 33MB)를 받아 둔다
+        add("한글 없이 그리기(rhwp)", True, "한글이 없는 PC라 rhwp로 실제에 가깝게 그립니다(처음 한 번 내려받음)" if ok
+            else "rhwp를 받지 못해 근사 그림(kordoc)으로 그립니다. 쪽수·줄바꿈이 실제와 다를 수 있습니다")
     out["ok"] = all(c["ok"] for c in out["checks"])
     out["note"] = ("사용자에게: 지금 뜬 허용 창은 처음 한 번뿐이니 「항상 허용」(Claude)·「모두 허용」(한글)을 눌러 달라고 짧게 알린다. "
                    "이후 검토·확정·폴더 열기까지 같은 명령만 쓰므로 다시 묻지 않는다.")

@@ -312,7 +312,7 @@ function paintHead() {
 // ---------- 쪽 그리기 (실제 한글 쪽 그림 또는 근사 그림 위에 누르는 칸) ----------
 function drawPages() {
   const box = $('#pages'); box.innerHTML = '';
-  if (ST.view.kind === 'hangul') {
+  if (ST.view.kind === 'hangul' || ST.view.kind === 'rhwp') {
     ST.view.pages.forEach((p, i) => {
       const d = document.createElement('div'); d.className = 'page';
       d.innerHTML = `<img src="${p.img}" alt="${i + 1}쪽"><div class="hits">${p.lines.filter(l => l.pid).map(l =>
@@ -361,7 +361,7 @@ function paintDoc() {
     $('#cmpOff').onclick = () => { S.cmpWith = null; paintHead(); paintDoc(); };
   } else {
     $('#pages').hidden = false; cmp.hidden = true;
-    $('#docbar').innerHTML = `<b>v${ST.version}</b> · ${ST.view.kind === 'hangul' ? '한글이 직접 조판한 모습' : '근사 그림(한글이 없는 PC · 실제 줄바꿈·쪽수와 다를 수 있음)'} · 문장을 <b>누르면</b> 의견, <b>두 번 누르면</b> 바로 고치기
+    $('#docbar').innerHTML = `<b>v${ST.version}</b> · ${ST.view.kind === 'hangul' ? '한글이 직접 조판한 모습' : ST.view.kind === 'rhwp' ? '한글 없이 그린 모습(rhwp · 줄바꿈이 실제와 조금 다를 수 있음)' : '근사 그림(한글이 없는 PC · 실제 줄바꿈·쪽수와 다를 수 있음)'} · 문장을 <b>누르면</b> 의견, <b>두 번 누르면</b> 바로 고치기
       <span class="legend"><span><i style="background:var(--chg)"></i>바뀜</span><span><i style="background:var(--sug)"></i>Claude 제안</span><span><i style="background:var(--lock)"></i>마감</span></span>`;
   }
 }
