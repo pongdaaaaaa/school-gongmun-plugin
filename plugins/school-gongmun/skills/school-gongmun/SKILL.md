@@ -16,9 +16,9 @@ description: 학교 선생님의 공문서(계획안·계획(수정안)·기안�
 
 ## 먼저: 첫 초안 빠른 길 (기본 양식으로 새로 쓸 때)
 이 파일은 길다. 요청서(www.psy.ai.kr/paper)로 온 새 문서는 아래 순서면 명령 6~8번, 1~2분 안에 시안 v1이 뜬다. 세부 규칙은 필요한 절만 찾아 읽는다(`grep -n`).
-1. `forms.py copy "기본:<종류>" <작업폴더>\시안 --folder <작업폴더>` → `paper.py outline 시안/작업본.hwpx`(한 번에 이어서).
+1. `forms.py copy "기본:<종류>" <작업폴더>/시안 --folder <작업폴더>`(윈도우는 `\` 경로도 됨) → `paper.py outline 시안/작업본.hwpx`(한 번에 이어서).
 2. 뼈대.json 하나에 본문 블록 순서·글, 보강한 블록 `"suggest": true`, 붙임(`attachments`, 칸 구성은 `references/붙임.md`를 grep으로 그 서식만)까지 넣어 `paper.py arrange 시안/작업본.hwpx @뼈대.json` **한 번**. 결과에 새 pid 목록(`paras`)·본문 쪽수(`layout.body_pages`)가 나온다.
-3. 고정 쪽수를 넘으면 `layout.last_page_starts`를 보고 보강 블록을 줄여 `arrange … --fresh`(처음 양식 사본에서 다시) **한 번만**. 남은 칸은 `set … --pages` 한 번으로.
+3. 고정 쪽수를 넘으면 `layout.last_page_starts`를 보고 보강 블록을 줄여 `arrange … --fresh`(처음 양식 사본에서 다시) **한 번만**. 남은 칸은 `set 시안/작업본.hwpx @바꿀목록.json --pages` 한 번으로(목록이 길면 JSON 파일로).
 4. 모르는 값은 ○○, 물을 것은 `시안/질문.json` → `paper.py serve 시안/작업본.hwpx`를 백그라운드로.
 - **양식 전체가 큰 표 하나인 경우(기본 가정통신문, outline 블록이 p1 하나)**: 2번 arrange에 `{"from": "p1", "texts": {…}}`로 칸 글을 모두 바꾸고 붙임(`{"from": "p1", "break": true, "table": …}`)까지 한 번에 넣는다. 머리말 글은 `header_texts`. 쓰지 않는 양식 줄(설문 표·빈 줄)은 arrange 결과 `paras`(표 칸 위치 포함)를 보고 `delete <pid> <pid> … --force` **한 번**에 모아 지운다. 보강 문단은 `suggest <pid…>` 한 번. 이 양식은 칸 높이가 고정이다. `layout.cut_tail`(끝 줄 날짜·학교장이 그림에 안 나옴)이 나와도 **내용을 지우지 않는다** — 확정 때 finalize가 줄간격으로 맞추고, 그래도 넘치면 `over_pages`로 알려 준다. 문단 목록의 「(표를 품은 문단)」을 지우면 그 표(설문 표 등)가 통째로 지워진다.
 - 이 빠른 길에서는 `paras`·`fit --report`를 따로 부르지 않는다. `references/작성규칙.md`·`질문목록.md`는 표기·질문을 다듬을 때 필요한 부분만 찾아 본다.
