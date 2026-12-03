@@ -627,6 +627,18 @@ def rebuild_table(tbl, rows, widths=None, header=1, hdr=None, align=None, hedit=
             return guess_align(ci)
         return ALIGN_KEY.get(str(align[ci]).lower()[:1])
 
+    # 칸 글에 줄바꿈(\n)이 있으면 그 행을 줄 수만큼 높인다. 한글은 모자란 높이를 스스로 늘리지만
+    # 다른 보기 프로그램(rhwp 등)은 적힌 높이로 잘라 그려 두 번째 줄이 잘린다(흐름도 「1단계\n종목 신청」).
+    row_lines = [1] * len(rows)
+    for ri_ in range(len(rows)):
+        for _ci, _cs, _rs, _cd in layout[ri_]:
+            if _rs == 1:
+                row_lines[ri_] = max(row_lines[ri_], str(_cd["t"]).count(chr(10)) + 1)
+    EXTRA_LINE = 1600   # 한 줄 더할 때 늘릴 높이(약 5.6mm, 칸 글 12pt·줄간격 130% 기준)
+
+    def row_hh(h, ri_):
+        return row_h(h) + (EXTRA_LINE * (row_lines[ri_] - 1) if not row_height else 0)
+
     new_rows, heights = [], []
     for ri, r in enumerate(rows):
         tpl = head_tpl if ri < header else (last_tpl if ri == len(rows) - 1 and len(rows) - 1 >= header else body_tpl)
@@ -694,13 +706,13 @@ def rebuild_table(tbl, rows, widths=None, header=1, hdr=None, align=None, hedit=
                     if "bg" in cd:
                         nb_ = hedit.fill_variant(nb_, cd.get("bg") or None)
                     x = x[:bfm.start(2)] + nb_ + x[bfm.end(2):]
-            rh = row_h(src["h"])
-            tail = re.sub(r'<hp:cellSz width="\d+" height="\d+"', f'<hp:cellSz width="{sum(ws[ci:ci + cs])}" height="{rh * rs}"', tail, count=1)
+            rh = sum(row_hh(src["h"], ri + k) for k in range(rs) if ri + k < len(rows))
+            tail = re.sub(r'<hp:cellSz width="\d+" height="\d+"', f'<hp:cellSz width="{sum(ws[ci:ci + cs])}" height="{rh}"', tail, count=1)
             tail = re.sub(r'<hp:cellMargin left="(\d+)" right="(\d+)"',
                           lambda m: f'<hp:cellMargin left="{max(int(m.group(1)), 425)}" right="{max(int(m.group(2)), 425)}"', tail, count=1)
             x = re.sub(r'(<hp:tc [^>]*?hasMargin=")0"', r'\g<1>1"', x, count=1)
             cells.append(x[:x.rfind("</hp:subList>")] + tail)   # x의 테두리 번호 자릿수가 바뀌었을 수 있어 위치를 다시 잰다
-        heights.append(max(row_h(pick(tpl, c_)["h"]) for c_ in range(ncol)))
+        heights.append(max(row_hh(pick(tpl, c_)["h"], ri) for c_ in range(ncol)))
         new_rows.append("<hp:tr>" + "".join(cells) + "</hp:tr>")
     head, foot = tbl[:rspans[0][0]], tbl[rspans[-1][1]:]
     head = re.sub(r"<hp:cellzoneList>.*?</hp:cellzoneList>", "", head, flags=re.S)

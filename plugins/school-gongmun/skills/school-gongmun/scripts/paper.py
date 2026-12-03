@@ -39,11 +39,11 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
     python paper.py break <작업본.hwpx> <pid> [--off]
         그 문단부터 새 쪽에서 시작(쪽 나눔). fit이 알려 준 '쪽 끝에 홀로 남은 제목'을 다음 쪽으로 넘길 때.
     python paper.py delete-row <작업본.hwpx> <칸 안 문단 pid>
+        그 칸이 든 표 행을 지운다. 위에서 이 행까지 합친 칸은 한 행 줄인다. 행이 하나뿐인 표(제목 상자)는 지우지 않는다.
     python paper.py clone-col <작업본.hwpx> <칸 안 문단 pid> [--before]
         그 칸의 열을 복제해 오른쪽(--before면 왼쪽)에 빈 열을 넣는다. 가로로 합친 칸은 넓혀서 새 열까지 덮는다.
     python paper.py delete-col <작업본.hwpx> <칸 안 문단 pid>
         그 칸의 열을 지운다. 그 열을 덮던 합친 칸은 좁힌다. 두 명령 모두 표 전체 너비는 그대로(열 너비 같은 비율).
-        그 칸이 든 표 행을 지운다.
     python paper.py valign <작업본.hwpx> <칸 안 pid> [top|center|bottom]
         그 표 칸의 글 세로 정렬. 행 높이가 고정된 양식 칸(회의록 「회의내용」 등)에 글이 적어 위아래가 비면 top으로 위에 붙인다.
     python paper.py emph <작업본.hwpx> <pid> "구절" [--bold] [--underline] [--color 빨강|파랑|남색|초록|주황|#RRGGBB]
@@ -296,6 +296,16 @@ def _plain_color(seg, hedit, red_only=False):
     return re.sub(r'(?<=<hp:run )charPrIDRef="(\d+)"', fix, seg)
 
 
+def _copy_para(seg):
+    """복제·줄 나눔으로 생기는 사본 문단: 구역 설정(secPr)·조판 부호(ctrl: 단 설정·쪽 번호·머리말)와 쪽 나눔을 뗀다.
+    그대로 두면 문서에 구역 설정이 둘 생기거나(용지·여백이 꼬임) 쪽 나눔이 줄마다 생긴다."""
+    seg = re.sub(r"<hp:secPr\b.*?</hp:secPr>", "", seg, flags=re.S)
+    seg = re.sub(r"<hp:ctrl>.*?</hp:ctrl>", "", seg, flags=re.S)
+    seg = re.sub(r'(<hp:p [^>]*?)pageBreak="1"', r'\1pageBreak="0"', seg, count=1)
+    seg = re.sub(r'(<hp:p [^>]*?)columnBreak="1"', r'\1columnBreak="0"', seg, count=1)
+    return seg
+
+
 def set_texts(path, changes, out=None):
     """changes: {pid: 새 글}. 같은 section 안에서는 뒤쪽부터 바꿔 위치가 어긋나지 않게 한다."""
     import blocks
@@ -311,7 +321,8 @@ def set_texts(path, changes, out=None):
             seg = t[p["start"]:p["end"]]
             q = dict(p, start=0, end=len(seg), t=[(x - p["start"], y - p["start"]) for x, y in p["t"]])
             if "\n" in new and not re.search(r"<hp:tbl[ >]", seg):   # 줄마다 같은 모양 문단
-                seg2 = "".join(_set_in_section(seg, q, ln) for ln in new.split("\n"))
+                lines_ = new.split("\n")
+                seg2 = _set_in_section(seg, q, lines_[0]) + "".join(_copy_para(_set_in_section(seg, q, ln)) for ln in lines_[1:])
             else:
                 seg2 = _set_in_section(seg, q, new)
             had_link = 'type="HYPERLINK"' in seg2
@@ -350,8 +361,10 @@ def cmd_clone(path, pid, text, before=False):
     q = dict(p)
     q["start"], q["end"] = 0, len(seg)
     q["t"] = [(a - p["start"], b - p["start"]) for a, b in p["t"]]
-    seg2 = _set_in_section(seg, q, text)
+    seg2 = _copy_para(_set_in_section(seg, q, text))
     pos = p["start"] if before else p["end"]
+    if before and re.search(r"<hp:secPr\b", seg):
+        pos = p["end"]   # 구역 설정이 든 첫 문단 앞에는 넣지 않는다(설정이 둘째 문단으로 밀려 무시됨) → 바로 뒤에 넣고 알린다
     data[p["sec"]] = (t[:pos] + seg2 + t[pos:]).encode("utf-8")
     strip_lineseg(data)
     hx.save(path, infos, data)
@@ -375,6 +388,10 @@ def cmd_delete(path, pids, force=False):
     for n in hx.sections(data):
         t = data[n].decode("utf-8")
         for p in sorted((by[k] for k in pids if k in by and by[k]["sec"] == n), key=lambda p: -p["start"]):
+            if re.search(r"<hp:secPr\b", t[p["start"]:p["end"]]):   # 구역 설정(용지·여백)이 든 첫 문단: 지우지 않고 글만 비운다
+                t = _set_in_section(t, p, "")
+                emptied.append(p["pid"])
+                continue
             cell = _cell_of(t, p)
             if cell:
                 inside = [x for x in scan(t[cell[0]:cell[1]]) if not x["table"] or True]
@@ -434,6 +451,18 @@ def cmd_clone_row(path, pid, count=1):
     for q in sorted(scan(row), key=lambda q: -q["start"]):
         blank = _set_in_section(blank, q, "")
     rows_xml = [tbl[a:b] for a, b in rows]
+    # 위 행에서 세로로 합쳐 이 행을 덮는 칸(예: 「준비」 rs=2)은 새 행까지 덮도록 늘린다. 안 늘리면 새 행에 칸 없는 빈자리가 생긴다.
+    import blocks
+    cells = [blocks._cells(r) for r in rows_xml]
+    rh_ = max([c["h"] for c in cells[ri] if c["rs"] == 1] or [2300])
+    for r_ in range(ri):
+        for c in cells[r_]:
+            if c["rs"] > 1 and r_ + c["rs"] - 1 >= ri:
+                tail_at = c["xml"].rfind("</hp:subList>")
+                tail_ = c["xml"][tail_at:]
+                tail_ = re.sub(r'(<hp:cellSpan colSpan="\d+" rowSpan=")(\d+)', lambda m: f"{m.group(1)}{int(m.group(2)) + count}", tail_, count=1)
+                tail_ = re.sub(r'(<hp:cellSz width="\d+" height=")(\d+)', lambda m: f"{m.group(1)}{int(m.group(2)) + rh_ * count}", tail_, count=1)
+                rows_xml[r_] = rows_xml[r_].replace(c["xml"], c["xml"][:tail_at] + tail_, 1)
     rows_xml[ri + 1:ri + 1] = [blank] * count
     rows_xml = _renumber(tbl, rows_xml)
     head, tail = tbl[:rows[0][0]], tbl[rows[-1][1]:]
@@ -450,6 +479,8 @@ def cmd_delete_row(path, pid):
     if not ctx:
         return {"ok": False, "reason": "표 칸 안의 문단 pid가 아닙니다"}
     infos, data, p, t, ts, te, tbl, rows, ri = ctx
+    if len(rows) <= 1:
+        return {"ok": False, "reason": "행이 하나뿐인 표(제목 상자 등)입니다. 표를 통째로 지우려면 그 블록 pid로 delete --force를 쓰세요."}
     import blocks
     rows_xml = [tbl[a:b] for a, b in rows]
     cells = [blocks._cells(r) for r in rows_xml]
@@ -768,7 +799,10 @@ def hangul_available():
         return False
     try:
         import win32com.client  # noqa: F401
-        import fitz  # noqa: F401
+        try:
+            import pymupdf as fitz  # 새 이름(옛 fitz는 경고 뒤 사라질 예정)
+        except ImportError:
+            import fitz  # noqa: F401
         return True
     except ImportError:
         return False
@@ -864,7 +898,10 @@ def render_hangul(path):
     """한글로 PDF를 만들어 쪽 그림 + 줄 위치를 얻는다(실제 한글 조판 그대로).
     한글은 프로세스마다 하나만 켜 두고 다시 쓴다(HANGUL)."""
     import base64
-    import fitz
+    try:
+        import pymupdf as fitz  # 새 이름(옛 fitz는 경고 뒤 사라질 예정)
+    except ImportError:
+        import fitz
     tmpdir = tempfile.mkdtemp(prefix="gongmun-hwp-")
     pdf = os.path.join(tmpdir, "r.pdf")
     src = os.path.abspath(path)
@@ -1519,6 +1556,21 @@ def check(paras, fixed):
     short = re.compile(r"(?<![\d.])(\d{1,2})\.\s*(\d{1,2})\.\s*\(([월화수목금토일])\)")
     years = [int(y) for y in re.findall(r"(20\d{2})\.\s*\d{1,2}\.", alltext)]
     year = max(set(years), key=years.count) if years else None
+    sy = re.search(r"(20\d{2})\s*학년도", alltext)
+    school_year = int(sy.group(1)) if sy else None
+    last_full = None   # 문서 순서로 앞에 나온 가장 가까운 전체 날짜 (해, 월)
+
+    def year_for(month, before_txt):
+        """짧은 날짜(1. 8.(금))의 해: 같은 문단 앞이나 그 전에 나온 가장 가까운 전체 날짜의 해를 따르고,
+        그보다 달이 앞서면 해를 넘긴 것으로 본다(2026. 12. 21.~1. 8.). 전체 날짜가 없으면 「20○○학년도」(1~2월은 다음 해)."""
+        near = list(re.finditer(r"(20\d{2})\.\s*(\d{1,2})\.", before_txt))
+        base = (int(near[-1][1]), int(near[-1][2])) if near else last_full
+        if base:   # 가장 그럴듯한 해 먼저, 그다음 해도 후보(일정표가 해를 넘나들 수 있음)
+            first = base[0] + (1 if month < base[1] else 0)
+            return [first] + [y for y in (base[0], base[0] + 1) if y != first]
+        if school_year:   # 학년도는 3월~다음 해 2월로 해가 하나로 정해진다
+            return [school_year + (1 if month <= 2 else 0)]
+        return [year, year + 1] if year else []
     for p in paras:
         tx = p["text"]
         unfilled += len(re.findall(r"○{2,}", tx))   # 글머리 ○ 하나는 빈칸이 아니다
@@ -1531,18 +1583,25 @@ def check(paras, fixed):
                     warnings.append(f"「{m[0]}」 주말입니다(맞는지 확인)")
             except ValueError:
                 warnings.append(f"「{m[0]}」 없는 날짜")
-        if year:
-            for m in short.finditer(tx):
-                if full.search(tx[max(0, m.start() - 6):m.end()]):
-                    continue
-                try:
-                    real = DAYS[datetime.date(year, int(m[1]), int(m[2])).weekday()]
-                    if m[3] != real:
-                        warnings.append(f"「{m[0]}」 {year}년 기준 실제로는 {real}요일")
-                    elif real in "토일":
-                        warnings.append(f"「{m[0]}」 주말입니다(맞는지 확인)")
-                except ValueError:
-                    pass
+        for m in short.finditer(tx):
+            if full.search(tx[max(0, m.start() - 6):m.end()]):
+                continue
+            cands = year_for(int(m[1]), tx[:m.start()])
+            if not cands:
+                continue
+            try:
+                # 후보 해 가운데 요일이 맞는 해가 있으면 그 해로 본다(앞뒤 해가 섞인 일정표의 오탐 방지)
+                ok_y = next((y for y in cands if DAYS[datetime.date(y, int(m[1]), int(m[2])).weekday()] == m[3]), None)
+                if ok_y is None:
+                    real = DAYS[datetime.date(cands[0], int(m[1]), int(m[2])).weekday()]
+                    warnings.append(f"「{m[0]}」 {cands[0]}년 기준 실제로는 {real}요일")
+                elif m[3] in "토일":
+                    warnings.append(f"「{m[0]}」 주말입니다(맞는지 확인)")
+            except ValueError:
+                pass
+        fulls = list(re.finditer(r"(20\d{2})\.\s*(\d{1,2})\.", tx))
+        if fulls:
+            last_full = (int(fulls[-1][1]), int(fulls[-1][2]))
         if re.search(r"\d \~|\~ \d", tx):
             warnings.append(f"물결표(~) 앞뒤 띄어쓰기: 「{tx.strip()[:24]}」")
     import checks
@@ -1568,7 +1627,12 @@ def cmd_verify(path, base=None):
     fixed = json.load(open(fx, encoding="utf-8-sig")) if os.path.exists(fx) else {}
     warnings, unfilled = check(paras, fixed)
     missing = [w for w in warnings if w.startswith("고정 사항")]
-    fmt = checks.lint(paras)
+    fmt = checks.lint(paras) + [w for w in warnings if w.startswith("물결표")]
+    try:
+        _, d0_, _ = model(path)
+        budget = checks.table_math(paras, cell_positions(d0_, paras))
+    except Exception as e:  # noqa: BLE001
+        budget = [f"예산표 검사를 하지 못했습니다: {e}"]
     weekday = [w for w in warnings if "요일" in w or "주말" in w or "없는 날짜" in w]
     if base:
         _, _, bparas = model(base)
@@ -1589,7 +1653,7 @@ def cmd_verify(path, base=None):
             meta_left.append(f"title: {tm.group(1).strip()[:40]}")
     except Exception:
         pass
-    ok = not missing and not (left and (left["ident"] or left["lines"])) and not fmt and not weekday and not meta_left
+    ok = not missing and not (left and (left["ident"] or left["lines"])) and not fmt and not weekday and not meta_left and not budget
     note = []
     if btexts is None:
         note.append("양식 글 기록이 없어 옛 글 검사는 못 했습니다(--base 바탕.hwpx로 다시 돌리세요).")
@@ -1603,7 +1667,9 @@ def cmd_verify(path, base=None):
         note.append("format: 공문 표기를 제안대로 고치세요(바탕 문서에 원래 있던 오류면 고치고 보고에 적기).")
     if unfilled:
         note.append(f"○○ 빈칸 {unfilled}곳이 남았습니다(사용자가 채울 칸이면 보고에 적기).")
-    return {"ok": ok, "missing_fixed": missing, "leftover_values": (left or {}).get("ident", []),
+    if budget:
+        note.append("budget: 예산표의 수량×단가·합계가 맞지 않습니다. 어느 값이 맞는지 사용자 자료와 대조해 고치세요(지어내지 말 것).")
+    return {"ok": ok, "missing_fixed": missing, "budget": budget, "leftover_values": (left or {}).get("ident", []),
             "leftover_lines": (left or {}).get("lines", [])[:30], "format": fmt, "weekday": weekday,
             "unfilled": unfilled, "file_info": meta_left, "note": " ".join(note)}
 
@@ -1744,6 +1810,9 @@ class Session:
         return [x["text"] for x in _lock_items(json.load(open(self.lock_path, encoding="utf-8")))]
 
     def save_locks(self, texts):
+        # 줄바꿈이 든 글(직접 수정에서 Shift+Enter)은 문단이 여러 개가 되므로 줄마다 따로 마감한다.
+        # 한 덩어리로 두면 판마다 「마감한 문단이 바뀌었다」며 첫 줄을 다시 넣어 문단이 하나씩 늘었다. 빈 글은 넣지 않는다.
+        texts = [ln for t in texts for ln in str(t).split("\n") if NORM.sub("", ln)]
         _, _, paras = model(self.path)
         ne = [p for p in paras if NORM.sub("", p["text"])]
         pos = {p["text"]: i for i, p in enumerate(ne)}
@@ -1763,7 +1832,14 @@ class Session:
 
     def state(self, version, changed_texts, extra_warn):
         _, _, paras = model(self.path)
-        view, line_page = build_view(self.path, paras)
+        # 작업본이 그대로면(고정 사항만 고친 경우 등) 쪽 그림을 다시 그리지 않는다(한글·kordoc 재실행은 느리다)
+        st_ = os.stat(self.path)
+        key = (st_.st_mtime_ns, st_.st_size)
+        if getattr(self, "_view_cache", None) and self._view_cache[0] == key:
+            view, line_page = self._view_cache[1]
+        else:
+            view, line_page = build_view(self.path, paras)
+            self._view_cache = (key, (view, line_page))
         pages = len(view["pages"]) if view["kind"] == "hangul" else len(re.findall(r'<g data-page="', view["svg"]))
         fixed = self.fixed()
         warnings, unfilled = check(paras, fixed)
@@ -1820,12 +1896,20 @@ class Session:
         p = next((x for x in paras if x["pid"] == pid), None)
         if not p:
             return False
-        if p["text"] in self.locks():
+        locks = self.locks()
+        # 직접 수정으로 저절로 마감된 문단은 다시 고칠 수 있게 한다(오타를 또 고치는 일). 사용자가 [마감]한 문단만 막는다.
+        auto = {ln for e in self.edited for ln in e["after"].split("\n")}
+        if p["text"] in locks and p["text"] not in auto:
             return False
         set_texts(self.path, {pid: text})
         self.edited.append({"pid": pid, "before": p["text"], "after": text})
-        self.save_locks([t for t in self.locks() if t != p["text"]] + [text])
+        self.save_locks([t for t in locks if t != p["text"]] + [text])
         return True
+
+    def change_locks(self, lock=(), unlock=()):
+        """검토 화면의 [마감]·[마감취소]를 바로 저장한다(예전에는 의견 전송 때만 반영돼, 마감을 풀어도 직접 수정이 막혔다)."""
+        drop = set(unlock)
+        self.save_locks([t for t in self.locks() if t not in drop] + [t for t in lock if t not in drop])
 
 
 def next_version(rec):
@@ -1887,11 +1971,15 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 s2 = ses.state(ver, changed, lock_warn)
                 latest["st"] = s2
                 return self._send(200, json.dumps({"ok": True, "state": s2}, ensure_ascii=False))
+            if self.path == "/locks":
+                ses.change_locks(body.get("lock", []), body.get("unlock", []))
+                return self._send(200, json.dumps({"ok": True, "locks": ses.locks()}, ensure_ascii=False))
             if self.path == "/fixed":
                 json.dump(body.get("fixed", {}), open(ses.fixed_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
                 s2 = ses.state(ver, changed, lock_warn)
                 latest["st"] = s2
-                return self._send(200, json.dumps({"ok": True, "state": s2}, ensure_ascii=False))
+                # 화면은 경고만 바꾸므로 쪽 그림(한글 조판 PNG면 수 MB)은 싣지 않는다
+                return self._send(200, json.dumps({"ok": True, "state": {"warnings": s2["warnings"]}}, ensure_ascii=False))
             if self.path == "/feedback":
                 got.update(body)
                 self._send(200, '{"ok":true}')
@@ -2012,8 +2100,13 @@ def main():
         arg = a[2]
         if arg.startswith("@") or (os.path.exists(arg) and arg.lower().endswith(".json")):
             arg = open(arg.lstrip("@"), encoding="utf-8-sig").read()
-        missing = set_texts(path, json.loads(arg))
+        ch_ = json.loads(arg)
+        before_n = len(model(path)[2])
+        missing = set_texts(path, ch_)
         res = {"ok": not missing, "missing": missing}
+        grew = len(model(path)[2]) - before_n
+        if grew:   # 줄바꿈으로 문단이 늘면 뒤쪽 번호가 밀린다(옛 번호로 이어서 지우면 엉뚱한 문단이 지워진다)
+            res["note"] = f"줄바꿈으로 문단이 {grew}개 늘어 그 뒤 pid가 밀렸습니다. 이어서 다른 명령을 쓰기 전에 paras로 다시 확인하세요."
     elif cmd == "clone":
         res = cmd_clone(path, a[2], a[3], "--before" in a)
     elif cmd == "delete":
@@ -2035,10 +2128,18 @@ def main():
     elif cmd == "serve":
         res = cmd_serve(path, "--no-open" not in a, float(a[a.index("--timeout") + 1]) if "--timeout" in a else 180)
     else:
-        res = {"ok": False, "reason": "알 수 없는 명령"}
+        res = {"ok": False, "reason": f"알 수 없는 명령: {cmd} (python paper.py --help)"}
+        print(json.dumps(res, ensure_ascii=False), flush=True)
+        return 1
     print(json.dumps(res, ensure_ascii=False), flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001  인자가 빠지거나 명세가 틀려도 추적 글 대신 JSON으로 알린다
+        print(json.dumps({"ok": False, "reason": f"{type(e).__name__}: {e}", "hint": "python paper.py <명령> --help 로 사용법을 확인하세요"}, ensure_ascii=False))
+        sys.exit(1)

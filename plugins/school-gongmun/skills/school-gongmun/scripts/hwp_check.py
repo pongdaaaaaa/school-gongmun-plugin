@@ -81,7 +81,10 @@ def main():
             # 한글이 만든 PDF에서 쪽 그림을 뽑는 것이 정확하다.
             # (한글의 CreatePageImage는 본문 전체가 큰 표 안에 든 양식에서 표를 빠뜨린다)
             try:
-                import fitz  # PyMuPDF
+                try:
+                    import pymupdf as fitz  # 새 이름(옛 fitz는 경고 뒤 사라질 예정)
+                except ImportError:
+                    import fitz  # PyMuPDF
                 hwp.Clear(1)
                 doc = fitz.open(pdf)
                 # 한 장에 2쪽씩 찍는 양식(모아찍기)은 PDF가 가로 용지 한 장에 2쪽이다: 반씩 잘라 쪽마다 그림 하나

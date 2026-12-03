@@ -64,9 +64,21 @@ def lint_text(tx):
         out.append(f"날짜 띄어쓰기: 「{m[0]}」 → 「{m[1]}. {int(m[2])}. {int(m[3])}.」")
     for m in re.finditer(r"(?<![\d.])(20\d{2})\.\s(\d{1,2})\.\s(\d{1,2})(?=[(（\s]|$)", t):   # 끝 마침표 빠짐
         out.append(f"날짜 끝 마침표: 「{m[0]}」 → 「{m[0]}.」")
-    for m in re.finditer(r"(?<!\d)(\d{1,2})\s?시\s?(\d{1,2})\s?분", t):   # 14시 30분 → 14:30
-        out.append(f"시간 표기: 「{m[0]}」 → 「{int(m[1]):02d}:{int(m[2]):02d}」")
-    for m in re.finditer(r"(?<![\d,])(\d{4,})\s?원", t):   # 1350000원 → 1,350,000원
+    for m in re.finditer(r"(?:(오전|오후)\s?)?(?<!\d)(\d{1,2})\s?시\s?(?:(\d{1,2})\s?분|(?!간|경))", t):
+        # 14시 30분 → 14:30, 오후 1시 30분 → 13:30, 오후 2시 → 14:00 (「3시간」「몇 시경」은 건드리지 않음)
+        h, mi = int(m[2]), int(m[3] or 0)
+        if not m[3] and not m[1]:
+            continue          # 「5시」만 있으면 시각인지 확실하지 않아 넘긴다
+        if m[1] == "오후" and h < 12:
+            h += 12
+        if m[1] == "오전" and h == 12:
+            h = 0
+        if h > 24 or mi > 59:
+            continue
+        out.append(f"시간 표기: 「{m[0].strip()}」 → 「{h:02d}:{mi:02d}」")
+    for m in re.finditer(r"(?<![\d,])(\d{4,})(\s?)원", t):   # 1350000원 → 1,350,000원
+        if m[2] and len(m[1]) == 4 and 1900 <= int(m[1]) <= 2100:
+            continue   # 「2026 원격수업」「2027 원서접수」처럼 연도 뒤에 띄어 쓴 「원…」은 금액이 아니다
         out.append(f"금액 쉼표: 「{m[0]}」 → 「{int(m[1]):,}원」")
     for m in AMOUNT.finditer(t):   # 금1,350,000원(금일백삼십오만원) 숫자와 한글이 같은지
         n = int(m[1].replace(",", "") or 0)
@@ -82,6 +94,13 @@ def lint_text(tx):
 
 def lint(paras):
     seen, out = set(), []
+    texts = [p["text"].strip() for p in paras if p["text"].strip()]
+    # 계획안·공문은 붙임 줄이나 본문 끝에 「끝.」이 있어야 한다(가정통신문은 날짜·학교장으로 맺으므로 붙임이 있을 때만 본다)
+    is_plan = any(re.search(r"계획\s*\((안|수정안)\)|기안", t) for t in texts[:8])
+    has_attach = any(re.match(r"붙\s?임", t) for t in texts)
+    is_letter = any(re.search(r"가정\s?통신문|학부모님", t) for t in texts[:15])   # 가정통신문은 날짜·학교장으로 맺는다
+    if (is_plan or has_attach) and not is_letter and not any(re.search(r"끝\.?\s*$", t) for t in texts):
+        out.append("「끝.」 빠짐: 붙임 줄 끝(붙임이 없으면 본문 마지막 줄 끝)에 두 칸 띄우고 「끝.」을 붙이세요")
     for p in paras:
         for w in lint_text(p["text"]):
             if w not in seen:
@@ -147,3 +166,63 @@ def leftovers(base_texts, paras, fixed=None):
             seen.add(n)
             lines.append(t.strip()[:60])
     return {"ident": ident, "lines": lines}
+
+
+# ------------------------------------------------------------------ 예산표 계산
+def _num(v):
+    v = str(v).replace(",", "").replace("원", "").strip()
+    return int(v) if re.fullmatch(r"\d+", v) else None
+
+
+def table_math(paras, where):
+    """예산표(머리 칸에 수량·단가·금액)가 있으면 행마다 수량×단가=금액, 합계·소계 행이 위 행들의 합과 같은지 본다.
+    where: {pid: "표3 2행 4열"} (paper.cell_positions). 값이 ○○처럼 숫자가 아니면 건너뛴다."""
+    grid = {}
+    for p in paras:
+        w = where.get(p["pid"])
+        m = re.match(r"표(\d+) (\d+)행 (\d+)열", w or "")
+        if not m:
+            continue
+        key = (int(m[1]), int(m[2]), int(m[3]))
+        grid[key] = (grid.get(key, "") + " " + p["text"]).strip()
+    out = []
+    for tno in sorted({k[0] for k in grid}):
+        cells = {(r, c): v for (t, r, c), v in grid.items() if t == tno}
+        rows = sorted({r for r, _ in cells})
+        head = None
+        for r in rows[:3]:
+            names = {c: NORM.sub("", v) for (rr, c), v in cells.items() if rr == r}
+            col = lambda *ks: next((c for c, v in names.items() if any(v.startswith(k) for k in ks)), None)
+            q, u, a = col("수량", "인원"), col("단가"), col("금액", "소요액", "예산액")
+            if a is not None:
+                head = (r, q, u, a)
+                break
+        if not head:
+            continue
+        hr, q, u, a = head
+        acc = sub = 0
+        for r in rows:
+            if r <= hr:
+                continue
+            label = NORM.sub("", " ".join(v for (rr, c), v in cells.items() if rr == r and c < a))
+            amt = _num(cells.get((r, a), ""))
+            if label.startswith("소계"):
+                if amt is not None and acc and amt != acc:
+                    out.append(f"예산표 소계가 다름: 표{tno} {r}행 「{amt:,}」 → 위 행들의 합 「{acc:,}」")
+                sub += amt if amt is not None else acc
+                acc = 0
+                continue
+            if re.search(r"합계|총계|총액", label) or label == "계":
+                want = acc + sub
+                if amt is not None and want and amt != want:
+                    out.append(f"예산표 합계가 다름: 표{tno} {r}행 「{amt:,}」 → 위 행들의 합 「{want:,}」")
+                acc = sub = 0      # 「1인 합계」 뒤 「총계(4명)」처럼 배수로 적는 행은 비교하지 않는다
+                continue
+            if amt is None:
+                continue
+            acc += amt
+            if q is not None and u is not None:
+                qv, uv = _num(cells.get((r, q), "")), _num(cells.get((r, u), ""))
+                if qv is not None and uv is not None and qv * uv != amt:
+                    out.append(f"예산표 계산이 다름: 표{tno} {r}행 「{cells.get((r, q))} × {cells.get((r, u))} = {amt:,}」 → 「{qv * uv:,}」")
+    return out

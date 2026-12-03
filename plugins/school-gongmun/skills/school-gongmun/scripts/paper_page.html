@@ -42,6 +42,14 @@ button{cursor:pointer}
 .btn.sm{height:24px;padding:0 8px;font-size:11.5px}
 .btn:disabled{opacity:.45;cursor:default}
 .scroll{flex:1;min-height:0;overflow:auto}
+/* 오른쪽 칸은 통째로 한 번에 스크롤한다(고정 사항·확인할 것·전체 의견 → 단추 줄 → 문단 목록).
+   예전에는 칸 높이를 나눠 가져서 위 묶음이 크면 문단 목록이 0px로, 창이 낮으면 위 묶음이 0px로 접혔다.
+   단추 줄과 목록 머리는 스크롤해도 위에 붙어 있다. */
+.pane.side{overflow-y:auto}
+.pane.side>*{flex:none}
+.pane.side>.ph{position:sticky;top:0;z-index:3}
+.pane.side #listScroll{overflow:visible}
+.pane.side .grid th{top:41px}
 /* 실제 양식 쪽 */
 .canvas{background:#e6e9ee;padding:16px}
 .page{position:relative;background:#fff;margin:0 auto 14px;box-shadow:0 1px 4px rgba(0,0,0,.12);max-width:820px}
@@ -68,7 +76,7 @@ button{cursor:pointer}
 .fh .sp,.oh .sp{flex:1}
 .fx{width:100%;border-collapse:collapse}
 .fx td{padding:2px 3px}
-.fx select,.fx input,.sel{height:26px;border:1px solid #c9d0db;border-radius:3px;padding:0 6px;background:#fff;color:#222}
+.fx select,.fx input,select.pick{height:26px;border:1px solid #c9d0db;border-radius:3px;padding:0 6px;background:#fff;color:#222}
 .fx td:nth-child(1){width:128px}.fx td:nth-child(3){width:28px;text-align:center}
 .fx select,.fx input{width:100%}
 .ask{margin-bottom:10px}.ask .q{font-size:12.5px;padding:4px 3px 1px;color:#222}.ask td{vertical-align:top}
@@ -82,7 +90,7 @@ button{cursor:pointer}
 .overall textarea:focus,.grid textarea:focus{outline:none;border-color:var(--blue2)}
 .ghost{position:absolute;left:11px;top:9px;right:11px;color:#9aa3b2;pointer-events:none;line-height:1.55;transition:opacity .45s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ghost.out{opacity:0}.ghost b{color:#7b8496;font-weight:400}
-.sel{max-width:230px}
+select.pick{max-width:230px}   /* 예전 이름 .sel은 선택한 칸(.hit.sel)·목록 줄(tr.sel)에도 걸려 칸이 230px로 줄고 흰 바탕이 됐다 */
 /* 목록 */
 .grid{width:100%;border-collapse:collapse;table-layout:fixed}
 .grid th{position:sticky;top:0;z-index:1;background:var(--th);border-bottom:1px solid var(--line);border-right:1px solid var(--line2);font-weight:400;color:#333;padding:8px 4px;text-align:center}
@@ -100,7 +108,7 @@ button{cursor:pointer}
 .modal b{display:block;font-size:14.5px;margin-bottom:8px}
 .modal p{margin:0 0 16px;color:#444;line-height:1.65}
 .modal .r{text-align:right}
-@media (max-width:1100px){.body{grid-template-columns:1fr}}
+@media (max-width:1100px){.body{grid-template-columns:1fr;overflow-y:auto;grid-auto-rows:85vh}}   /* 한 줄 배치: 두 칸을 위아래로 두고 바깥에서 스크롤 */
 </style></head><body>
 <div class="top"><span class="brand">5E 공문서</span><span class="chip">__FOLDER__</span><span class="sp"></span><span id="verTop">시안 v__VER__</span><button class="tb" id="help">도움말</button></div>
 <nav class="menu"><a class="on">시안 검토</a><a class="off" title="확정하면 만들어집니다">한글 파일</a></nav>
@@ -122,7 +130,8 @@ button{cursor:pointer}
     <div class="ph"><h2>시안</h2><span class="hint">글자를 <b>더블클릭</b>하면 바로 고칠 수 있습니다 · 고친 문단은 자동으로 마감됩니다</span></div>
     <div class="scroll canvas" id="docScroll"><div id="pages"></div></div>
   </section>
-  <section class="pane">
+  <section class="pane side">
+    <div class="sidetop">
     <div class="fixed">
       <div class="fh"><b>고정 사항</b><span>반드시 지킬 값 · Claude가 바꾸지 못합니다</span><span class="sp"></span><button class="btn line sm" id="fxAdd">+ 항목 추가</button></div>
       <table class="fx"><tbody id="fxRows"></tbody></table>
@@ -132,8 +141,9 @@ button{cursor:pointer}
       <table class="fx"><tbody id="askRows"></tbody></table>
     </div>
     <div class="overall">
-      <div class="oh"><label for="overall">전체 의견</label><span class="sp"></span><select id="preset" class="sel"><option value="">자주 쓰는 요청 고르기 ▾</option></select></div>
+      <div class="oh"><label for="overall">전체 의견</label><span class="sp"></span><select id="preset" class="pick"><option value="">자주 쓰는 요청 고르기 ▾</option></select></div>
       <div class="owrap"><textarea id="overall"></textarea><div class="ghost" id="ghost"></div></div>
+    </div>
     </div>
     <div class="ph"><span class="tot">Total <b id="tot">0</b></span><span class="sp"></span>
       <button class="btn line" id="clearBtn">의견 지우기</button>
@@ -153,7 +163,7 @@ let ST = __STATE__;
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const KEY = 'gongmun-paper-' + location.port;
-const S = { comments: {}, checked: new Set(), sel: null, locks: new Set(ST.locks), lockAdd: new Set(), lockDel: new Set(), edits: 0, fixed: Object.entries(ST.fixed).map(([k, v]) => ({ k, v })) };
+const S = { comments: {}, checked: new Set(), sel: null, locks: new Set(ST.locks), lockAdd: new Set(), lockDel: new Set(), autoLocked: new Set(), edits: 0, fixed: Object.entries(ST.fixed).map(([k, v]) => ({ k, v })) };
 const rowOf = pid => ST.rows.find(r => r.pid === pid);
 const isLocked = pid => { const r = rowOf(pid); return r && S.locks.has(r.text); };
 function save(){ try { localStorage.setItem(KEY, JSON.stringify({ c: S.comments, o: $('#overall').value, f: S.fixed, a: S.answers })); } catch (e) {} }
@@ -173,11 +183,27 @@ function drawPages(){
   } else {
     const d = document.createElement('div'); d.className = 'page'; d.innerHTML = ST.view.svg + '<div class="hits"></div>'; box.appendChild(d);
     const svg = d.querySelector('svg'), hits = d.querySelector('.hits'), vb = svg.viewBox.baseVal;
-    requestAnimationFrame(() => {
-      svg.querySelectorAll('text[data-pid]').forEach(t => { const b = t.getBBox();
-        hits.insertAdjacentHTML('beforeend', `<div class="hit" data-pid="${t.dataset.pid}" style="left:${(b.x / vb.width * 100).toFixed(3)}%;top:${(b.y / vb.height * 100).toFixed(3)}%;width:${(b.width / vb.width * 100).toFixed(3)}%;height:${(b.height / vb.height * 100).toFixed(3)}%"></div>`); });
-      paintHits();
-    });
+    // kordoc은 쪽마다 <g transform="translate(0 Y)">로 내려 그린다. getBBox()는 부모의 transform을 빼고 재므로
+    // 2쪽부터 칸이 1쪽 위에 겹쳤다. 그래서 글자 상자를 SVG 맨 바깥 좌표로 변환(getCTM)해서 놓는다.
+    // 너비는 textLength(양쪽 정렬로 늘린 길이)를 쓴다. 화면 너비(getBoundingClientRect)는 글꼴을 불러온 뒤
+    // 늘리기 전 너비로 바뀌는 일이 있어 칸이 줄어들고 더블클릭이 빗나갔다.
+    const placeHits = () => {
+      const root = svg.getScreenCTM(); if (!root) return requestAnimationFrame(placeHits);
+      const inv = root.inverse();
+      const ts = [...svg.querySelectorAll('text[data-pid]')], old = hits.children, reuse = old.length === ts.length;
+      if (!reuse) hits.innerHTML = '';
+      ts.forEach((t, i) => {
+        const b = t.getBBox(), tl = parseFloat(t.getAttribute('textLength')), w = tl > 0 ? tl : b.width;
+        const m = inv.multiply(t.getScreenCTM());
+        const p1 = new DOMPoint(b.x, b.y).matrixTransform(m), p2 = new DOMPoint(b.x + w, b.y + b.height).matrixTransform(m);
+        const st = `left:${(p1.x / vb.width * 100).toFixed(3)}%;top:${(p1.y / vb.height * 100).toFixed(3)}%;width:${((p2.x - p1.x) / vb.width * 100).toFixed(3)}%;height:${((p2.y - p1.y) / vb.height * 100).toFixed(3)}%`;
+        if (reuse) old[i].style.cssText = st;   // 다시 잴 때는 자리만 옮긴다(새로 만들면 그 순간의 더블클릭이 사라진 칸에 떨어진다)
+        else hits.insertAdjacentHTML('beforeend', `<div class="hit" data-pid="${t.dataset.pid}" style="${st}"></div>`);
+      });
+      if (!reuse) paintHits();
+    };
+    requestAnimationFrame(placeHits);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => requestAnimationFrame(placeHits));
     $('#note').textContent = '※ 한글이 없는 PC라 근사 모양으로 그렸습니다. 실제 한글 조판(줄바꿈·쪽수, 도형 속 글자)과 다를 수 있습니다.';
   }
   paintHits();
@@ -217,7 +243,7 @@ $('#all').onchange = e => { S.checked = e.target.checked ? new Set(ST.rows.map(r
 let editorEl = null;
 function openEditor(pid){
   closeEditor();
-  if (isLocked(pid)) return dialog('마감된 문단', '마감된 문단은 고칠 수 없습니다. 목록에서 체크하고 [마감취소]를 누른 뒤 고쳐 주세요.', null);
+  if (isLocked(pid) && !S.autoLocked.has(rowOf(pid).text)) return dialog('마감된 문단', '마감된 문단은 고칠 수 없습니다. 목록에서 체크하고 [마감취소]를 누른 뒤 고쳐 주세요.', null);
   const r = rowOf(pid); if (!r) return;
   const hits = $$(`.hit[data-pid="${pid}"]`); if (!hits.length) return;
   const page = hits[0].closest('.page'), pr = page.getBoundingClientRect();
@@ -230,9 +256,22 @@ function openEditor(pid){
   page.appendChild(editorEl);
   const ta = editorEl.querySelector('textarea'); ta.value = r.text; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.style.height = Math.max(58, ta.scrollHeight) + 'px';
-  ta.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeEditor(); if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); saveEdit(pid, ta.value); } });
+  ta.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeEditor(); if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); saveEdit(pid, ta.value); } });
   editorEl.addEventListener('click', ev => { const b = ev.target.closest('[data-a]'); if (!b) return; b.dataset.a === 'save' ? saveEdit(pid, ta.value) : closeEditor(); });
 }
+// 줄바꿈 직접 수정으로 문단이 늘면 뒤 문단 번호(pid)가 밀린다. 적어 둔 의견·체크를 글 기준으로 새 번호에 옮긴다.
+function remapByText(oldRows, editedPid){
+  const oldText = Object.fromEntries(oldRows.map(r => [r.pid, r.text])), used = new Set();
+  const to = pid => {
+    if (pid === editedPid) return pid;
+    const r = rowOf(pid); if (r && r.text === oldText[pid]) { used.add(pid); return pid; }
+    const n = ST.rows.find(x => x.text === oldText[pid] && !used.has(x.pid)); if (n) { used.add(n.pid); return n.pid; }
+    return null;
+  };
+  const c = {}; Object.entries(S.comments).forEach(([p, v]) => { const n = to(p); if (n) c[n] = v; }); S.comments = c;
+  S.checked = new Set([...S.checked].map(to).filter(Boolean)); save();
+}
+function postLocks(lock, unlock){ fetch('/locks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lock, unlock }) }).catch(() => {}); }
 function closeEditor(){ if (editorEl) { editorEl.remove(); editorEl = null; } }
 async function saveEdit(pid, text){
   const r = rowOf(pid); if (!r || text === r.text) return closeEditor();
@@ -240,7 +279,10 @@ async function saveEdit(pid, text){
   try {
     const res = await fetch('/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, text }) });
     const j = await res.json(); if (!j.ok) throw new Error(j.reason || res.status);
-    S.edits++; ST = j.state; S.locks = new Set(ST.locks); render(); select(pid, false);
+    const oldRows = ST.rows;
+    S.edits++; ST = j.state; S.locks = new Set(ST.locks);
+    text.split('\n').forEach(ln => S.autoLocked.add(ln));
+    remapByText(oldRows, pid); render(); select(pid, false);
   } catch (e) { dialog('고치지 못했습니다', String(e.message || e), null); }
   busy(false);
 }
@@ -249,9 +291,11 @@ function busy(on, msg){ let b = $('#busyEl'); if (!b) { b = document.createEleme
 // ---------- 마감 ----------
 function targets(){ if (!S.checked.size && S.sel) S.checked.add(S.sel); return [...S.checked]; }
 $('#lockBtn').onclick = () => { const t = targets(); if (!t.length) return dialog('마감', '마감할 문단을 목록에서 체크하거나 시안에서 눌러 선택해 주세요.', null);
-  t.forEach(pid => { const r = rowOf(pid); if (r) { S.locks.add(r.text); S.lockAdd.add(r.text); S.lockDel.delete(r.text); } }); S.checked.clear(); paintRows(); paintHits(); };
+  const tx = t.map(rowOf).filter(Boolean).map(r => r.text);
+  tx.forEach(x => { S.locks.add(x); S.lockAdd.add(x); S.lockDel.delete(x); S.autoLocked.delete(x); }); postLocks(tx, []); S.checked.clear(); paintRows(); paintHits(); };
 $('#unlockBtn').onclick = () => { const t = targets(); if (!t.length) return dialog('마감취소', '마감을 풀 문단을 목록에서 체크하거나 시안에서 눌러 선택해 주세요.', null);
-  t.forEach(pid => { const r = rowOf(pid); if (r) { S.locks.delete(r.text); S.lockDel.add(r.text); S.lockAdd.delete(r.text); } }); S.checked.clear(); paintRows(); paintHits(); };
+  const tx = t.map(rowOf).filter(Boolean).map(r => r.text);
+  tx.forEach(x => { S.locks.delete(x); S.lockDel.add(x); S.lockAdd.delete(x); }); postLocks([], tx); S.checked.clear(); paintRows(); paintHits(); };
 $('#clearBtn').onclick = () => dialog('의견 지우기', '적어 둔 의견을 모두 지울까요?', () => { S.comments = {}; $('#overall').value = ''; save(); paintRows(); paintHits(); ghost(); });
 
 // ---------- 고정 사항 ----------

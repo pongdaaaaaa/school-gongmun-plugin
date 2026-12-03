@@ -161,7 +161,18 @@ def cmd_list():
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    a = sys.argv[1:]
+    raw = sys.argv[1:]
+    # 옵션(--folder 값 등)이 앞에 와도 되게: 위치 인자(명령·양식 이름·경로)만 앞으로 모은다
+    VAL = {"--folder", "--name", "--type", "--fixed"}
+    pos_, opts_, i_ = [], [], 0
+    while i_ < len(raw):
+        if raw[i_] in VAL and i_ + 1 < len(raw):
+            opts_ += raw[i_:i_ + 2]; i_ += 2
+        elif raw[i_].startswith("--"):
+            opts_.append(raw[i_]); i_ += 1
+        else:
+            pos_.append(raw[i_]); i_ += 1
+    a = pos_ + opts_
     if not a or a[0] in ("-h", "--help"):
         print(__doc__)
         return 0

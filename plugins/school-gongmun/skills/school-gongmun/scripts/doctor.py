@@ -30,6 +30,8 @@ def check_python():
 
 
 def check_module(mod, pip_name, why):
+    if pip_name == "pywin32" and os.name != "nt":   # Mac·리눅스에는 설치할 수 없다(한글 자동화 자체가 Windows 전용)
+        return item(pip_name, True, "Windows가 아니라 해당 없음(" + why + "은 Windows에서만)")
     try:
         __import__(mod)
         return item(pip_name, True, why)
@@ -39,7 +41,8 @@ def check_module(mod, pip_name, why):
 
 def check_hangul_registered():
     if os.name != "nt":
-        return item("한컴오피스 한글", False, "Windows가 아닙니다", "한글 자동화는 Windows에서만 됩니다(문서 만들기는 됨, 쪽 확인은 안 됨).")
+        # Mac·리눅스: 고칠 수 있는 문제가 아니므로 실패로 세지 않는다(전체 ok가 늘 false가 되던 문제)
+        return item("한컴오피스 한글", True, "Windows가 아니라 해당 없음: 문서 만들기·검사는 되고, 쪽 그림·쪽수 확인·쪽 다듬기(fit)는 안 됩니다(검토 화면은 근사 그림).")
     try:
         import winreg
         winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"HWPFrame.HwpObject"))
@@ -127,6 +130,7 @@ def practice(folder):
     """기본 계획안 양식으로 연습 문서를 만들고 검사한다(학교 자료·개인정보 없음)."""
     work = os.path.join(os.path.abspath(folder), "연습문서")
     sian = os.path.join(work, "시안")
+    os.makedirs(os.path.abspath(folder), exist_ok=True)   # 도움말대로 --practice <폴더>만 줘도 되게(없으면 만든다)
     if os.path.exists(os.path.join(sian, "작업본.hwpx")):
         return {"ok": False, "reason": f"이미 연습 문서가 있습니다(덮어쓰지 않음): {sian}"}
     c = run_json([os.path.join(HERE, "forms.py"), "copy", "기본:계획안", sian, "--folder", os.path.abspath(folder)])
@@ -163,13 +167,13 @@ def main():
         pass
     items = [check_python(),
              check_module("win32com.client", "pywin32", "한글 자동화(쪽 그림·쪽수·쪽 다듬기)"),
-             check_module("fitz", "pymupdf", "PDF를 쪽 그림으로"),
+             check_module("pymupdf", "pymupdf", "PDF를 쪽 그림으로"),
              check_hangul_registered(),
              check_security_module(),
              check_kordoc(),
              check_library(a[a.index("--folder") + 1] if "--folder" in a else None)]
     full = "--full" in a
-    if full and all(i["ok"] for i in items[1:4]):
+    if full and os.name == "nt" and all(i["ok"] for i in items[1:4]):   # 해당 없음(Mac)도 ok라서 Windows일 때만
         items.append(check_hangul_render())
     res = {"ok": all(i["ok"] for i in items if i["name"] not in ("kordoc",)), "mode": "full" if full else "quick", "items": items}
     if "--practice" in a:

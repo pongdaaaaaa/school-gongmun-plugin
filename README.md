@@ -6,7 +6,7 @@
 
 계획안 · 공문(기안문 본문) · 가정통신문 · 회의록
 
-### [▶ 공문서 만들기 시작하기](https://seungyeon980808-pixel.github.io/school-gongmun-plugin/)
+### [▶ 공문서 만들기 시작하기](https://www.psy.ai.kr/paper/)
 
 <img src="docs/assets/page-start.png" width="640" alt="공문서 만들기 첫 화면: 추천 코스와 하나하나 고르기, 자료 폴더 연결">
 
@@ -32,7 +32,7 @@
 
 ## 시작하기 (3분)
 
-1. **[공문서 만들기 페이지](https://seungyeon980808-pixel.github.io/school-gongmun-plugin/)** 를 엽니다.
+1. **[공문서 만들기 페이지](https://www.psy.ai.kr/paper/)** 를 엽니다.
 2. 추천 코스(약 1분) 또는 하나하나 고르기(약 3분)를 고르고, 자료 폴더를 연결한 뒤 차례대로 답합니다.
 3. 완성된 프롬프트를 복사해 **Claude 데스크톱 앱 → Code 탭**에서 그 폴더를 열고 붙여 넣습니다.
 
@@ -96,7 +96,7 @@ Claude Code 입력창에 차례로 붙여 넣습니다.
 <details>
 <summary><b>Mac에서 시험해 보려면</b></summary>
 
-`plugins/school-gongmun/.mcp.json`의 `"command": "cmd", "args": ["/c", "npx", …]`를 `"command": "npx", "args": […]`로 바꿔야 합니다. 한글 쪽수 확인(hwp_check)은 Windows에서만 됩니다.
+kordoc 도구 연결(`.mcp.json`)은 node로 감싸 두어 Mac에서도 그대로 붙습니다. 한컴 한글이 없으므로 쪽수 확인(hwp_check)과 쪽 다듬기(fit)는 Windows에서만 되고, 검토 화면은 kordoc 근사 그림으로 보입니다.
 </details>
 
 ## 알아 두세요
