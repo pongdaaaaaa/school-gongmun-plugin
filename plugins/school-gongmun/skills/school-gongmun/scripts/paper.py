@@ -71,8 +71,10 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         사용자의 더블클릭 수정은 그 자리에서 작업본에 바로 반영된다(이 명령이 고친다).
         「Claude에게 의견 전송」·「확정하고 한글 파일로 만들기」를 누르면 결과를 출력하고 끝난다.
 
-    python paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink]
+    python paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink] [--overwrite]
         확정: 쪽 다듬기(fit) → 최종 파일 저장 → 한글로 다시 저장을 한글 하나로(「접근 허용」은 여기서 한 번).
+        한글이 없으면 rhwp로 재서 맞춘다. --pages를 빼면 고정.json의 쪽수. 넘치면 over_pages.
+        --overwrite: 이번 작업에서 finalize로 만든 최종 파일을 고쳐 다시 만들 때만.
     python paper.py ready <작업폴더>
         처음 한 번 준비 점검. 폴더 쓰기·휴지통·검토 화면 주소·한글 자동화를 미리 한 번씩 해서
         「허용」 창이 작업 첫 1분에 몰려 뜨게 한다(뒤에서는 다시 묻지 않게).
@@ -1305,8 +1307,8 @@ def _apply_layout(src, dst, deltas, line_scale=1.0, font_scale=1.0, keep_next=()
 
 
 def _measure(path, paras):
-    """한글 조판으로 문단별 줄 수·마지막 줄 비율, 쪽 수, 낱말 잘림·홀로 남은 제목을 잰다."""
-    pages = render_hangul(path)
+    """한글 조판으로(한글이 없으면 rhwp로) 문단별 줄 수·마지막 줄 비율, 쪽 수, 낱말 잘림·홀로 남은 제목을 잰다."""
+    pages = render_hangul(path) if hangul_available() else render_rhwp(path)
     attach_pids(pages, paras)
     rows = {}
     for n, p in enumerate(pages):
@@ -1447,8 +1449,17 @@ def _float_tables(path):
 def cmd_fit(path, target_pages=None, shrink=False, report_only=False):
     """어절 줄나눔 → 짧은 끝줄 자간 당기기(최대 -10%) → 홀로 남은 제목 붙이기
     → (쪽수가 넘치면) 줄간격·문단 간격 비율 → (--shrink면) 글자 크기 비율(본문 11.5pt까지)."""
-    if not hangul_available():
-        return {"ok": False, "reason": "한글(pywin32·pymupdf)이 없어 자동 줄 다듬기를 할 수 없습니다. 한글에서 직접 확인해 주세요."}
+    engine = "hangul" if hangul_available() else ("rhwp" if rhwp_ready() else None)
+    if not engine:
+        return {"ok": False, "reason": "한글도 rhwp(Node.js)도 없어 쪽 다듬기를 할 수 없습니다. 한글에서 직접 확인해 주세요."}
+    res = _cmd_fit(path, target_pages, shrink, report_only)
+    res["engine"] = engine
+    if engine == "rhwp":
+        res["engine_note"] = "한글이 없어 rhwp로 쟀습니다(실제 한글과 줄이 조금 다를 수 있음). 쪽수가 넘치지 않는 쪽으로 맞춥니다."
+    return res
+
+
+def _cmd_fit(path, target_pages=None, shrink=False, report_only=False):
     path = os.path.abspath(path)
     _, _, paras = model(path)
     text = {p["pid"]: p["text"] for p in paras}
@@ -1959,8 +1970,9 @@ class Session:
             if not NORM.sub("", p["text"]):
                 continue
             no += 1
-            st = "lock" if p["text"] in locks else ("sug" if NORM.sub("", p["text"]) in sugg
-                                                      else ("chg" if p["text"] in changed_texts else ""))
+            # 바뀐 문단에 Claude가 제안 표시를 다시 걸어도 「바뀜」으로 센다(전에는 노란 제안에 가려 바뀜 0으로 보였다)
+            st = "lock" if p["text"] in locks else ("chg" if p["text"] in changed_texts
+                                                      else ("sug" if NORM.sub("", p["text"]) in sugg else ""))
             rows.append({"pid": p["pid"], "no": no, "page": line_page.get(p["pid"], "-"), "table": p["table"],
                          "text": p["text"], "st": st, "shown": p["pid"] in line_page})
         key = re.compile(r"계획|안내|알림|개최|회의|협의|보고|결과|신청|협조|운영|통신|공고|공문")
@@ -1969,7 +1981,7 @@ class Session:
                       and not re.search(r"[가-힣] [가-힣] [가-힣] [가-힣]", r["text"])), None) \
             or next((r["text"].strip() for r in rows_t if len(r["text"].strip()) > 4), os.path.basename(self.path))
         return {"version": version, "view": view, "pages": pages, "approx": view["kind"] != "hangul", "hangul": hangul_available(), "rows": rows, "fixed": fixed, "locks": sorted(locks),
-                "warnings": extra_warn + warnings, "unfilled": unfilled, "nchg": sum(1 for r in rows if r["st"] == "chg"), "nsug": sum(1 for r in rows if r["st"] == "sug"),
+                "warnings": extra_warn + warnings, "unfilled": unfilled, "nchg": sum(1 for r in rows if r["st"] == "chg"), "nsug": sum(1 for r in rows if NORM.sub("", r["text"]) in sugg),
                 "title": title[:60], "folder": os.path.basename(os.path.dirname(self.dir)) or os.path.basename(self.dir),
                 "questions": self.questions()}
 
@@ -2325,17 +2337,34 @@ def _refresh_preview_text(path):
         return False
 
 
-def cmd_finalize(path, final, pages=None, shrink=False):
+def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False):
     """확정: 쪽 다듬기(fit) → 최종 파일로 저장 → 한글로 다시 저장(미리보기·조판 캐시)까지 **한글 하나로**.
     한글이 「접근 허용」을 묻는 것은 이 명령에서 한 번뿐이다(예전에는 fit·hwp_check가 따로 한글을 켜 두 번 이상 물었다)."""
     final = os.path.abspath(final)
-    if os.path.exists(final):
-        return {"ok": False, "reason": f"같은 이름의 파일이 있습니다(덮어쓰지 않음): {final}"}
+    if os.path.exists(final) and not overwrite:
+        return {"ok": False, "reason": f"같은 이름의 파일이 있습니다(덮어쓰지 않음): {final}",
+                "hint": "이번 작업에서 방금 finalize로 만든 파일을 고쳐 다시 만들 때만 --overwrite를 붙이세요. 사용자가 원래 갖고 있던 파일이면 _1.1처럼 새 이름으로."}
     out = {"ok": True}
-    if hangul_available():
-        out["fit"] = cmd_fit(path, pages, shrink)
-    else:
-        out["fit"] = {"ok": False, "note": "한글이 없어 쪽 다듬기를 건너뜀(한글이 있는 PC에서 확정하면 맞춰짐)"}
+    if pages is None:   # 고정 사항에 쪽수가 있으면 그것으로
+        try:
+            fx = Session(path).fixed()
+            want = next((v for k, v in fx.items() if k in ("쪽수", "분량")), None)
+            m = re.search(r"\d+", str(want or ""))
+            pages = int(m.group()) if m else None
+        except Exception:  # noqa: BLE001
+            pages = None
+    out["fit"] = cmd_fit(path, pages, shrink)
+    if out["fit"].get("ok") and pages and out["fit"].get("pages", 0) > pages:
+        over = {"pages": out["fit"]["pages"], "target_pages": pages}
+        if out["fit"].get("engine") == "hangul":   # 한글이 잰 쪽수는 정확하다: 넘친 채로 최종 파일을 만들지 않는다
+            out["ok"] = False
+            over["note"] = ("본문이 목표 쪽수를 넘어 최종 파일은 만들지 않았습니다. 보강 문단을 줄이거나(사용자 허락) "
+                            "--shrink를 붙여 같은 이름으로 다시 finalize하세요.")
+            out["over_pages"] = over
+            return out
+        over["note"] = ("rhwp로 잰 본문이 목표 쪽수를 넘습니다(근사). 끝쪽의 날짜·학교장 줄이 다음 쪽으로 밀렸을 수 있으니 "
+                        "보강 문단을 한두 줄 줄이고 같은 이름으로 다시 finalize하는 것을 권합니다. 사용자에게 「한글에서 쪽수 확인」을 알리세요.")
+        out["over_pages"] = over
     shutil.copyfile(path, final)
     if hangul_available():
         src = final
@@ -2360,7 +2389,7 @@ def cmd_finalize(path, final, pages=None, shrink=False):
         _refresh_preview_text(final)
         out["resaved"] = False
     out["final"] = final
-    out["note"] = "다음: verify로 검사하고 고칠 것이 없으면 finish. 글을 고쳤다면 최종 파일을 지우지 말고 _1.1로 다시 finalize."
+    out["note"] = "다음: verify로 검사하고 고칠 것이 없으면 finish. verify 뒤 작업본을 고쳤다면 같은 이름에 --overwrite로 다시 finalize."
     return out
 
 
@@ -2376,6 +2405,10 @@ def cmd_finish(path, final, keep=False, wait_s=25):
     out_dir = os.path.dirname(final)
     _refresh_preview_text(final)
     rec_html = os.path.join(out_dir, "작업기록.html")
+    n_ = 1
+    while os.path.exists(rec_html):   # 확정 뒤 다시 고쳐 finish를 또 하면 앞 기록을 덮어쓰지 않는다
+        n_ += 1
+        rec_html = os.path.join(out_dir, f"작업기록_{n_}.html")
     write_record(ses_dir, final, rec_html)
     trashed, failed = [], []
     if not keep:
@@ -2535,9 +2568,9 @@ def main():
         res = cmd_serve(path, "--no-open" not in a, float(a[a.index("--timeout") + 1]) if "--timeout" in a else 180)
     elif cmd == "finalize":
         if len(a) < 3:
-            res = {"ok": False, "reason": "사용법: paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink]"}
+            res = {"ok": False, "reason": "사용법: paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink] [--overwrite]"}
         else:
-            res = cmd_finalize(path, a[2], int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a)
+            res = cmd_finalize(path, a[2], int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a, "--overwrite" in a)
     elif cmd == "finish":
         if len(a) < 3:
             res = {"ok": False, "reason": "사용법: paper.py finish <작업본.hwpx> <최종.hwpx> [--keep]"}
