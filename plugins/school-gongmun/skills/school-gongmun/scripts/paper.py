@@ -1258,8 +1258,8 @@ def quick_pages(path, paras=None):
         fill = round(max([l["y"] + l["h"] for l in pages[body - 1]["lines"] if l["y"] < 0.93] or [0]), 2) if body else 0
         out = {"pages": len(pages), "body_pages": body, "last_body_fill": fill, "engine": "rhwp"}
         ct = cut_tail(paras, lp)
+        out["cut_tail"] = ct
         if ct:
-            out["cut_tail"] = ct
             out["cut_note"] = "본문 끝 줄이 쪽 그림에 안 나옵니다(고정 높이 칸이 넘쳤을 수 있음). 확정 때 fit이 줄간격으로 맞추니 내용을 지우지 말고 그대로 둡니다."
         if body >= 2:   # 넘칠 때 무엇을 줄일지 고르기 쉽게: 본문 끝쪽에 있는 문단 글 앞부분
             txt = {p["pid"]: p["text"] for p in paras}
@@ -1632,8 +1632,7 @@ def cmd_fit(path, target_pages=None, shrink=False, report_only=False):
     res = _cmd_fit(path, target_pages, shrink, report_only)
     res["engine"] = engine
     res["measures"], res["sec"] = MEASURES, round(time.time() - t0, 1)
-    if LAST_CUT:
-        res["cut_tail"] = LAST_CUT
+    res["cut_tail"] = LAST_CUT
     if engine == "rhwp":
         res["engine_note"] = "한글이 없어 rhwp로 쟀습니다(실제 한글과 줄이 조금 다를 수 있음). 쪽수가 넘치지 않는 쪽으로 맞춥니다."
     return res
