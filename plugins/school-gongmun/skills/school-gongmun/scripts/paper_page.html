@@ -60,6 +60,8 @@ body.waiting .app{filter:blur(7px) saturate(.8);pointer-events:none}
 .editor textarea{width:100%;min-height:58px;border:0;outline:none;resize:vertical;font:14px/1.6 "휴먼명조","HCR Batang","Batang","AppleMyungjo",serif}
 .editor .eb{display:flex;gap:6px;justify-content:flex-end;align-items:center;margin-top:4px;font-size:11.5px;color:var(--muted)}
 .editor .eb span{flex:1}
+.ov-edit{position:absolute;z-index:4;background:#fff;box-shadow:0 0 0 2px var(--ok);border-radius:3px;padding:0 2px;font-family:"휴먼명조","HCR Batang","Batang","AppleMyungjo",serif;line-height:1.55;color:#111;pointer-events:none}
+.ov-edit span{position:absolute;right:-2px;top:-18px;font:700 10.5px Pretendard,sans-serif;color:#fff;background:var(--ok);border-radius:5px;padding:1px 6px}
 .busy{position:absolute;inset:0;background:rgba(255,255,255,.65);display:none;place-items:center;z-index:6;font-weight:700;color:var(--accent)}
 /* 비교 */
 .cmpwrap{display:flex;gap:18px;justify-content:center;align-items:flex-start;padding:4px 24px 40px}
@@ -346,6 +348,12 @@ function paintHits() {
     h.classList.toggle('sug', !!r && r.st === 'sug' && !isLocked(pid));
     h.classList.toggle('sel', S.sel === pid); h.classList.toggle('has', !!(S.comments[pid] || '').trim()); });
 }
+async function exactView() {
+  busy(true, '한글로 그리는 중… 「접근 허용」이 뜨면 [모두 허용]을 눌러 주세요');
+  try { const r = await fetch('/exact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); const j = await r.json(); if (j.ok) { ST = j.state; render(); toast('한글 조판으로 그렸어요'); } }
+  catch (e) { toast('한글로 그리지 못했어요'); }
+  busy(false);
+}
 function paintDoc() {
   const cmp = $('#cmp');
   if (S.cmpWith) {
@@ -361,7 +369,9 @@ function paintDoc() {
     $('#cmpOff').onclick = () => { S.cmpWith = null; paintHead(); paintDoc(); };
   } else {
     $('#pages').hidden = false; cmp.hidden = true;
+    setTimeout(() => { const eb = $('#exactB'); if (eb) eb.onclick = exactView; });
     $('#docbar').innerHTML = `<b>v${ST.version}</b> · ${ST.view.kind === 'hangul' ? '한글이 직접 조판한 모습' : ST.view.kind === 'rhwp' ? '한글 없이 그린 모습(rhwp · 줄바꿈이 실제와 조금 다를 수 있음)' : '근사 그림(한글이 없는 PC · 실제 줄바꿈·쪽수와 다를 수 있음)'} · 문장을 <b>누르면</b> 의견, <b>두 번 누르면</b> 바로 고치기
+      ${ST.hangul && ST.view.kind !== 'hangul' ? '<button class="lk" id="exactB" type="button" title="한글을 켜서 실제 조판으로 그립니다(한글이 「접근 허용」을 물을 수 있어요)">한글로 정확히 보기</button>' : ''}
       <span class="legend"><span><i style="background:var(--chg)"></i>바뀜</span><span><i style="background:var(--sug)"></i>Claude 제안</span><span><i style="background:var(--lock)"></i>마감</span></span>`;
   }
 }
@@ -421,17 +431,37 @@ function remapByText(oldRows, editedPid) {
 }
 function postLocks(lock, unlock) { fetch('/locks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lock, unlock }) }).catch(() => {}); }
 function closeEditor() { if (editorEl) { editorEl.remove(); editorEl = null; } }
+// 바로 고치기: 누르는 즉시 그 자리에 새 글을 덮어 보여 주고(화면을 막지 않음), 연달아 고치면 마지막에 한 번만 다시 그린다
+const pend = new Map(); let pendT = null, flushing = false;
 async function saveEdit(pid, text) {
   const r = rowOf(pid); if (!r || text === r.text) return closeEditor();
-  closeEditor(); busy(true, '한글 파일에 반영하고 다시 그리는 중…');
+  closeEditor(); pend.set(pid, text); overlayEdit(pid, text);
+  text.split('\n').forEach(ln => S.autoLocked.add(ln)); S.edits++; counts();
+  clearTimeout(pendT); pendT = setTimeout(flushEdits, 900);
+}
+function overlayEdit(pid, text) {
+  $$(`.ov-edit[data-pid="${pid}"]`).forEach(x => x.remove());
+  const hits = $$(`.hit[data-pid="${pid}"]`); if (!hits.length) return;
+  const page = hits[0].closest('.page'), pr = page.getBoundingClientRect(), rs = hits.filter(h => h.closest('.page') === page).map(h => h.getBoundingClientRect());
+  const top = Math.min(...rs.map(x => x.top)) - pr.top, left = Math.min(...rs.map(x => x.left)) - pr.left, right = Math.max(...rs.map(x => x.right)) - pr.left, bottom = Math.max(...rs.map(x => x.bottom)) - pr.top;
+  const d = document.createElement('div'); d.className = 'ov-edit'; d.dataset.pid = pid;
+  d.style.cssText = `left:${left - 2}px;top:${top - 1}px;width:${right - left + 4}px;min-height:${bottom - top + 2}px;font-size:${Math.max(10, (rs[0].height) * .72)}px`;
+  d.innerHTML = `${esc(text).replace(/\n/g, '<br>')}<span>반영 중</span>`; page.appendChild(d);
+}
+async function flushEdits() {
+  if (flushing) { pendT = setTimeout(flushEdits, 400); return; }
+  flushing = true;
+  const items = [...pend.entries()].sort((a, b) => (+b[0].slice(1)) - (+a[0].slice(1)));   // 뒤 문단부터(줄바꿈으로 번호가 밀려도 앞 문단이 그대로)
+  pend.clear();
   try {
-    const res = await fetch('/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, text }) });
-    const j = await res.json(); if (!j.ok) throw new Error(j.reason || res.status);
-    const oldRows = ST.rows; S.edits++; ST = j.state; S.locks = new Set(ST.locks);
-    text.split('\n').forEach(ln => S.autoLocked.add(ln));
-    remapByText(oldRows, pid); render(); pick(pid, true); toast('한글 파일에 바로 반영했어요 · 이 문장은 마감돼요');
-  } catch (e) { dialog('고치지 못했어요', esc(String(e.message || e)), null); }
-  busy(false);
+    for (let i = 0; i < items.length; i++) {
+      const [pid, text] = items[i], last = i === items.length - 1;
+      const res = await fetch('/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, text, render: last }) });
+      const j = await res.json(); if (!j.ok) throw new Error(j.reason || res.status);
+      if (last) { const oldRows = ST.rows; ST = j.state; S.locks = new Set(ST.locks); items.forEach(([p]) => remapByText(oldRows, p)); render(); toast('한글 파일에 반영했어요 · 고친 문장은 마감돼요'); }
+    }
+  } catch (e) { $$('.ov-edit').forEach(x => x.remove()); dialog('고치지 못했어요', esc(String(e.message || e)), null); }
+  flushing = false;
 }
 function busy(on, msg) { let b = $('#busyEl'); if (!b) { b = document.createElement('div'); b.id = 'busyEl'; b.className = 'busy'; $('#docScroll').appendChild(b); } b.textContent = msg || ''; b.style.display = on ? 'grid' : 'none'; }
 

@@ -71,6 +71,8 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         사용자의 더블클릭 수정은 그 자리에서 작업본에 바로 반영된다(이 명령이 고친다).
         「Claude에게 의견 전송」·「확정하고 한글 파일로 만들기」를 누르면 결과를 출력하고 끝난다.
 
+    python paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink]
+        확정: 쪽 다듬기(fit) → 최종 파일 저장 → 한글로 다시 저장을 한글 하나로(「접근 허용」은 여기서 한 번).
     python paper.py ready <작업폴더>
         처음 한 번 준비 점검. 폴더 쓰기·휴지통·검토 화면 주소·한글 자동화를 미리 한 번씩 해서
         「허용」 창이 작업 첫 1분에 몰려 뜨게 한다(뒤에서는 다시 묻지 않게).
@@ -1129,8 +1131,16 @@ def render_rhwp(path):
     return out
 
 
-def build_view(path, paras):
-    """화면용 쪽 데이터. 한글이 있으면 한글 조판(정확), 없으면 rhwp(실제에 가까움), 그것도 안 되면 kordoc(근사)."""
+def build_view(path, paras, exact=False):
+    """화면용 쪽 데이터. 검토 중에는 rhwp(2초 안팎, 한글을 켜지 않아 「접근 허용」 창도 안 뜸)로 그리고,
+    exact=True(「한글로 정확히 보기」)이거나 rhwp를 못 쓸 때만 한글 조판. 둘 다 안 되면 kordoc(근사)."""
+    if not exact:
+        try:
+            pages = render_rhwp(path)
+            line_page = attach_pids(pages, paras)
+            return {"kind": "rhwp", "pages": pages}, line_page
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"rhwp 그리기 실패, 다른 방법으로 그립니다: {e}\n")
     if hangul_available():
         try:
             pages = render_hangul(path)
@@ -1905,15 +1915,16 @@ class Session:
     def fixed(self):
         return json.load(open(self.fixed_path, encoding="utf-8-sig")) if os.path.exists(self.fixed_path) else {}
 
-    def state(self, version, changed_texts, extra_warn):
+    def state(self, version, changed_texts, extra_warn, exact=False):
         _, _, paras = model(self.path)
         # 작업본이 그대로면(고정 사항만 고친 경우 등) 쪽 그림을 다시 그리지 않는다(한글·kordoc 재실행은 느리다)
         st_ = os.stat(self.path)
         key = (st_.st_mtime_ns, st_.st_size)
+        key = key + (bool(exact),)
         if getattr(self, "_view_cache", None) and self._view_cache[0] == key:
             view, line_page = self._view_cache[1]
         else:
-            view, line_page = build_view(self.path, paras)
+            view, line_page = build_view(self.path, paras, exact)
             self._view_cache = (key, (view, line_page))
         pages = len(view["pages"]) if view["kind"] in ("hangul", "rhwp") else len(re.findall(r'<g data-page="', view["svg"]))
         fixed = self.fixed()
@@ -1957,7 +1968,7 @@ class Session:
         title = next((r["text"].strip() for r in rows_t[:25] if key.search(r["text"]) and 6 <= len(r["text"].strip()) <= 60
                       and not re.search(r"[가-힣] [가-힣] [가-힣] [가-힣]", r["text"])), None) \
             or next((r["text"].strip() for r in rows_t if len(r["text"].strip()) > 4), os.path.basename(self.path))
-        return {"version": version, "view": view, "pages": pages, "approx": view["kind"] != "hangul", "rows": rows, "fixed": fixed, "locks": sorted(locks),
+        return {"version": version, "view": view, "pages": pages, "approx": view["kind"] != "hangul", "hangul": hangul_available(), "rows": rows, "fixed": fixed, "locks": sorted(locks),
                 "warnings": extra_warn + warnings, "unfilled": unfilled, "nchg": sum(1 for r in rows if r["st"] == "chg"), "nsug": sum(1 for r in rows if r["st"] == "sug"),
                 "title": title[:60], "folder": os.path.basename(os.path.dirname(self.dir)) or os.path.basename(self.dir),
                 "questions": self.questions()}
@@ -2087,8 +2098,14 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 ok = ses.apply_edit(body.get("pid"), body.get("text", ""))
                 if not ok:
                     return self._send(409, json.dumps({"ok": False, "reason": "마감된 문단이거나 찾을 수 없습니다"}, ensure_ascii=False))
+                if body.get("render") is False:   # 연달아 고칠 때는 마지막에 한 번만 그린다
+                    return self._send(200, '{"ok":true}')
                 s2 = ses.state(ver, changed, lock_warn)
                 latest["st"] = s2
+                page_box["html"] = build_page(s2, vt, qz)   # 새로 고쳐도 고친 글이 보이게
+                return self._send(200, json.dumps({"ok": True, "state": s2}, ensure_ascii=False))
+            if self.path == "/exact":   # 「한글로 정확히 보기」: 이때만 한글을 켠다
+                s2 = ses.state(ver, changed, lock_warn, exact=True)
                 return self._send(200, json.dumps({"ok": True, "state": s2}, ensure_ascii=False))
             if self.path == "/locks":
                 ses.change_locks(body.get("lock", []), body.get("unlock", []))
@@ -2130,7 +2147,8 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
     shutil.copyfile(ses.path, os.path.join(ses.rec, f"v{ver}.hwpx"))
     st = ses.state(ver, changed, lock_warn)
     latest["st"] = st
-    page_box["html"] = build_page(st, _versions_text(ses.rec, ver - 1), _quiz())
+    vt, qz = _versions_text(ses.rec, ver - 1), _quiz()
+    page_box["html"] = build_page(st, vt, qz)
     flags["ready"] = True
 
     # 3) 이미 열린 검토 화면이 있으면(지난 판에서 기다리던 화면이 /ver를 묻는다) 새 창을 열지 않는다
@@ -2202,12 +2220,8 @@ def cmd_ready(work):
     except OSError:
         add("검토 화면 주소", True, "정해진 주소가 쓰이는 중이라 다른 주소를 씁니다(새 판마다 창이 새로 열릴 수 있음)")
     if hangul_available():
-        tpl = os.path.join(os.path.dirname(HERE), "templates", "공문.hwpx")
-        try:
-            render_hangul(tpl)
-            add("한글 자동화", True, "한글이 「접근 허용」을 물으면 [모두 허용]을 눌러 주세요")
-        except Exception as e:  # noqa: BLE001
-            add("한글 자동화", False, f"{type(e).__name__}: {e}")
+        add("한글", True, "검토 중에는 한글을 켜지 않습니다(rhwp로 그림). 확정할 때 한 번만 켜니, 그때 「접근 허용」이 뜨면 [모두 허용]을 눌러 주세요. 창을 아예 없애려면 README의 한컴 보안 모듈 등록을 따르세요")
+        rhwp_ready(install=True)
     else:
         ok = bool(rhwp_ready(install=True))   # 처음 한 번 rhwp(약 33MB)를 받아 둔다
         add("한글 없이 그리기(rhwp)", True, "한글이 없는 PC라 rhwp로 실제에 가깝게 그립니다(처음 한 번 내려받음)" if ok
@@ -2309,6 +2323,45 @@ def _refresh_preview_text(path):
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def cmd_finalize(path, final, pages=None, shrink=False):
+    """확정: 쪽 다듬기(fit) → 최종 파일로 저장 → 한글로 다시 저장(미리보기·조판 캐시)까지 **한글 하나로**.
+    한글이 「접근 허용」을 묻는 것은 이 명령에서 한 번뿐이다(예전에는 fit·hwp_check가 따로 한글을 켜 두 번 이상 물었다)."""
+    final = os.path.abspath(final)
+    if os.path.exists(final):
+        return {"ok": False, "reason": f"같은 이름의 파일이 있습니다(덮어쓰지 않음): {final}"}
+    out = {"ok": True}
+    if hangul_available():
+        out["fit"] = cmd_fit(path, pages, shrink)
+    else:
+        out["fit"] = {"ok": False, "note": "한글이 없어 쪽 다듬기를 건너뜀(한글이 있는 PC에서 확정하면 맞춰짐)"}
+    shutil.copyfile(path, final)
+    if hangul_available():
+        src = final
+
+        def job(hwp):
+            if not hwp.Open(src, "HWPX", "forceopen:true"):
+                raise RuntimeError("한글이 최종 파일을 열지 못함")
+            try:
+                n = int(hwp.PageCount)
+                hwp.SaveAs(src + ".resave", "HWPX", "")
+            finally:
+                hwp.Clear(1)
+            return n
+        try:
+            out["pages"] = HANGUL.run(job)
+            os.replace(final + ".resave", final)
+            out["resaved"] = True
+        except Exception as e:  # noqa: BLE001
+            out["resaved"] = False
+            out["resave_error"] = str(e)[:200]
+    else:
+        _refresh_preview_text(final)
+        out["resaved"] = False
+    out["final"] = final
+    out["note"] = "다음: verify로 검사하고 고칠 것이 없으면 finish. 글을 고쳤다면 최종 파일을 지우지 말고 _1.1로 다시 finalize."
+    return out
 
 
 def cmd_finish(path, final, keep=False, wait_s=25):
@@ -2480,6 +2533,11 @@ def main():
         res = cmd_fit(path, int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a, "--report" in a)
     elif cmd == "serve":
         res = cmd_serve(path, "--no-open" not in a, float(a[a.index("--timeout") + 1]) if "--timeout" in a else 180)
+    elif cmd == "finalize":
+        if len(a) < 3:
+            res = {"ok": False, "reason": "사용법: paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink]"}
+        else:
+            res = cmd_finalize(path, a[2], int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a)
     elif cmd == "finish":
         if len(a) < 3:
             res = {"ok": False, "reason": "사용법: paper.py finish <작업본.hwpx> <최종.hwpx> [--keep]"}
