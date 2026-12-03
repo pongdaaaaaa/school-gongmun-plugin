@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>작업기록 · __TITLE__</title>
+<style>
+:root{--bg:#f6f7fa;--app:#fff;--text:#17171b;--sub:#4a4d58;--muted:#8a8e9b;--line:#e5e7ec;--accent:#5a6d9c;--accent2:#93a3c9;--tint:#eef1f7;--ok:#3f7d64}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Pretendard","Malgun Gothic","Apple SD Gothic Neo",sans-serif;letter-spacing:-.01em}
+.wrap{max-width:1100px;margin:0 auto;padding:28px 24px 60px}
+.brand{font-size:13px;font-weight:700;color:var(--accent)}
+.brand .fe{font-family:Georgia,serif;font-style:italic;font-weight:600;font-size:1.15em}
+h1{font-size:22px;margin:6px 0 2px}
+.meta{color:var(--muted);font-size:13px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:20px 0 14px}
+.tabs button{height:34px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:var(--app);font:inherit;font-weight:700;color:var(--sub);cursor:pointer}
+.tabs button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
+@media (max-width:860px){.grid{grid-template-columns:1fr}}
+.paper{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08),0 10px 26px -14px rgba(30,40,70,.25);padding:44px 48px;font:14.5px/1.85 "HCR Batang","Batang","AppleMyungjo",serif;color:#111;white-space:pre-wrap}
+.paper p{margin:0 0 .15em}
+.ins{background:rgba(63,125,100,.25);border-radius:2px}
+.del{background:rgba(180,73,47,.15);text-decoration:line-through;border-radius:2px}
+.side{background:var(--app);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.side h3{margin:0 0 8px;font-size:14px}
+.side .empty{color:var(--muted);font-size:13px}
+.fb{border-left:3px solid var(--accent2);padding:2px 0 2px 10px;margin:0 0 10px;font-size:13px}
+.fb q{display:block;color:var(--muted);font-family:"HCR Batang","Batang",serif;quotes:none}
+.fb b{color:var(--accent)}
+.foot{margin-top:28px;color:var(--muted);font-size:12px}
+</style></head><body><div class="wrap">
+<div class="brand"><span class="fe">5E</span>_공문서 · 작업기록</div>
+<h1 id="t"></h1><div class="meta" id="m"></div>
+<div class="tabs" id="tabs"></div>
+<div class="grid"><div class="paper" id="paper"></div><div class="side" id="side"></div></div>
+<p class="foot">이 파일 하나에 모든 판의 글과 주고받은 의견이 들어 있습니다. 한글 파일과 같은 폴더에 두면 나중에 어떻게 고쳐 왔는지 다시 볼 수 있어요.</p>
+</div>
+<script>
+const D = __DATA__;
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+$('#t').textContent = D.title; $('#m').textContent = `${D.made} 확정 · 판 ${D.versions.length}개`;
+const W = s => s.split(/(\s+)/);
+function diff(a, b) {
+  const x = W(a), y = W(b), n = x.length, m = y.length, L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  let i = 0, j = 0, o = '';
+  while (i < n && j < m) { if (x[i] === y[j]) { o += esc(y[j]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) { if (x[i].trim()) o += `<span class="del">${esc(x[i])}</span>`; i++; } else { o += y[j].trim() ? `<span class="ins">${esc(y[j])}</span>` : esc(y[j]); j++; } }
+  while (i < n) { if (x[i].trim()) o += `<span class="del">${esc(x[i])}</span>`; i++; }
+  while (j < m) { o += y[j].trim() ? `<span class="ins">${esc(y[j])}</span>` : esc(y[j]); j++; }
+  return o;
+}
+function show(k) {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
+  let texts, prev = null, fb = null;
+  if (k === 'final') texts = D.final;
+  else { const i = D.versions.findIndex(v => String(v.n) === k); texts = D.versions[i].texts; prev = i ? D.versions[i - 1].texts : null; fb = D.feedback[k]; }
+  const old = new Set(prev || []);
+  $('#paper').innerHTML = texts.map((t, i) => {
+    if (!prev || old.has(t)) return `<p>${esc(t)}</p>`;
+    const near = prev.reduce((best, p) => { const s = similar(p, t); return s > best[0] ? [s, p] : best; }, [0, null]);
+    return `<p>${near[0] > .45 ? diff(near[1], t) : `<span class="ins">${esc(t)}</span>`}</p>`;
+  }).join('');
+  let h = '';
+  if (k === 'final') h = `<h3>최종본</h3><p class="empty">확정해서 한글 파일로 만든 글입니다. 위 판 단추를 누르면 판마다 바뀐 곳(초록=새로 넣은 말, 빨강=지운 말)과 그 판에 보낸 의견을 볼 수 있어요.</p>`;
+  else {
+    h = `<h3>v${k}에 보낸 의견</h3>`;
+    if (!fb) h += '<p class="empty">이 판에서는 보낸 의견이 없어요.</p>';
+    else {
+      (fb.comments || []).forEach(c => { h += `<div class="fb">${c.para ? `<q>「${esc(c.para)}」</q>` : ''}<b>의견</b> ${esc(c.text || '')}</div>`; });
+      (fb.answers || []).forEach(a => { h += `<div class="fb"><b>답</b> ${esc(a.q || '')} → ${esc(a.a || '')}</div>`; });
+      if (fb.overall) h += `<div class="fb"><b>전체 의견</b> ${esc(fb.overall).replace(/^- /gm, '').replace(/\n/g, ' · ')}</div>`;
+      if (fb.action === 'confirm') h += `<div class="fb"><b>확정</b> 이 판으로 한글 파일을 만들었어요</div>`;
+    }
+  }
+  $('#side').innerHTML = h;
+}
+function similar(a, b) { const A = new Set(a.split(/\s+/)), B = b.split(/\s+/); let n = 0; B.forEach(w => { if (A.has(w)) n++; }); return n / Math.max(A.size, B.length, 1); }
+$('#tabs').innerHTML = `<button data-k="final">최종본</button>` + D.versions.map(v => `<button data-k="${v.n}">v${v.n}</button>`).join('');
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => show(b.dataset.k));
+show('final');
+</script></body></html>

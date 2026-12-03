@@ -1030,9 +1030,79 @@ def _apply_entry(P, t, top, members, entry, hdr=None, hedit=None, ctx=None):
     return head + seg[head_end:]
 
 
+def attachment_entries(plan, by):
+    """plan["attachments"]를 arrange 블록 목록으로 펼친다(본문 뒤 붙임 서식).
+    plan = {"blocks": [...본문...],
+            "attach_from": {"heading": "p18", "text": "p18", "table": "p43", "align": "j"},
+                # 생략하면 본문에서 글 줄로 가장 많이 쓴 블록. 내어쓰기 없는 글 줄(작성 부서 줄 등)이 좋다.
+                # align을 주면 붙임 제목·글 줄의 기본 정렬(오른쪽 정렬 줄을 빌려 쓸 때 "j")
+            "attachments": [
+              {"title": "참가 신청서",                      # → 새 쪽 「[붙임 1] 참가 신청서」
+               "parts": ["안내 한 줄",                      # 글 줄(바탕 모양 하나로)
+                         {"table": {"rows": [...], "widths": [...], "align": [...]}},
+                         {"text": "2026.   .   .\n신청인:            (서명)", "align": "r"},
+                         ""]}]}                           # "" = 빈 줄
+    - 붙임마다 첫 블록에 break(새 쪽)·keep(제목과 다음 내용 같은 쪽)을 준다. 번호는 1부터(붙임에 "n"을 주면 그 번호).
+    - 제목 글은 "label"로 통째로 바꿀 수 있다(예: "[서식 2] 개인정보 수집·이용 동의서").
+    - 부품 사전에 "from"이 있으면 그 블록을 쓴다(양식에 있는 서명란 표·회신서 상자를 살려 쓸 때). 나머지 키는 arrange 블록과 같다.
+    attachments가 없으면 []라서 기존 arrange는 그대로다."""
+    atts = plan.get("attachments") or []
+    if not atts:
+        return []
+    src = dict(plan.get("attach_from") or {})
+    if not src.get("text"):
+        from collections import Counter
+        use = Counter((e if isinstance(e, str) else e.get("from")) for e in plan.get("blocks", [])
+                      if isinstance(e, dict) and "text" in e and not e.get("table") and not e.get("texts"))
+        src["text"] = next((k for k, _ in use.most_common() if k in by), None)
+    if not src.get("text"):
+        raise ValueError("attachments: 붙임 글 줄로 쓸 블록을 attach_from.text로 주세요(outline의 「글」 블록 pid)")
+    src.setdefault("heading", src["text"])
+    src.setdefault("table", src["text"])
+    for k in ("heading", "text", "table"):
+        if src[k] not in by:
+            raise ValueError(f"attach_from.{k}의 {src[k]}가 없습니다 — outline의 pid를 쓰세요")
+    out = []
+    for i, a in enumerate(atts, 1):
+        if isinstance(a, str):
+            a = {"title": a}
+        n = a.get("n", i)
+        label = a.get("label") or f"[붙임 {n}] {a.get('title', '').strip()}".rstrip()
+        head = {"from": src["heading"], "text": label, "plain": True, "break": True, "keep": True,
+                "bold": a.get("title_bold", True)}
+        for k in ("align", "pt"):
+            if a.get("title_" + k) is not None:
+                head[k] = a["title_" + k]
+        if src.get("align") and "align" not in head:
+            head["align"] = src["align"]
+        out.append(head)
+        for part in a.get("parts") or []:
+            if isinstance(part, str):
+                e = {"from": src["text"], "text": part, "plain": True, "bold": False}
+                if src.get("align"):
+                    e["align"] = src["align"]
+                out.append(e)
+                continue
+            e = dict(part)
+            if e.get("table") and not e.get("from"):
+                e["from"] = src["table"]
+                if src["table"] == src["text"]:
+                    e.setdefault("plain", True)
+            elif not e.get("from"):
+                e["from"] = src["text"]
+                e.setdefault("plain", True)
+                e.setdefault("bold", False)
+                if src.get("align"):
+                    e.setdefault("align", src["align"])
+            out.append(e)
+    return out
+
+
 def cmd_arrange(path, plan):
     """plan: {"blocks": ["p3", {"from": "p8", "text": "…", "texts": {"p9": "…"}, "table": {...}, "break": true, "plain": true}, …],
-              "drop_other_sections": true}"""
+              "drop_other_sections": true, "keep_sections": [1],
+              "attachments": [{"title": "참가 신청서", "parts": ["…", {"table": {...}}]}], "attach_from": {...}}
+    attachments·keep_sections는 붙임 서식용(attachment_entries 참고). 주지 않으면 예전과 같다."""
     P = _P()
     if plan.get("header_texts"):   # 머리말·꼬리말 글은 원래 pid로 먼저 바꿔 둔다(구조는 그대로라 pid가 안 바뀜)
         miss = P.set_texts(path, plan["header_texts"])
@@ -1044,7 +1114,11 @@ def cmd_arrange(path, plan):
     for p in paras:
         members.setdefault(p["outer"], []).append(p)
     entries = []
-    for e in plan.get("blocks", []):
+    try:
+        blocks = list(plan.get("blocks", [])) + attachment_entries(plan, by)
+    except ValueError as ex:
+        return {"ok": False, "reason": str(ex)}
+    for e in blocks:
         e = {"from": e} if isinstance(e, str) else dict(e)
         src = e.get("from")
         if src not in by:
@@ -1126,7 +1200,9 @@ def cmd_arrange(path, plan):
     data[target] = new_t.encode("utf-8")
     data["Contents/header.xml"] = hedit.result().encode("utf-8")   # 구역을 지우기 전에(구역 수 secCnt를 덮어쓰지 않게)
     if plan.get("drop_other_sections"):
-        dropped, infos = _drop_sections(infos, data, [target])
+        # keep_sections: [1, 2] — 양식 뒤 구역 가운데 남길 것(교육청 양식의 [서식 n] 붙임 구역을 채워 쓸 때)
+        keep = [target] + [f"Contents/section{int(n)}.xml" for n in plan.get("keep_sections") or [] if int(n) != 0]
+        dropped, infos = _drop_sections(infos, data, keep)
         if dropped:
             notes.append(f"구역 {len(dropped)}개를 지웠습니다")
     infos, gone = _drop_unused_bindata(infos, data)

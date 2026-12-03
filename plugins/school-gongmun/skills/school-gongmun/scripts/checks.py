@@ -88,7 +88,9 @@ def lint_text(tx):
     if re.search(r"(?<![가-힣])끝\s*$", t) and not t.endswith("끝."):
         out.append(f"「끝」 뒤 마침표: 「…{t[-12:]}」 → 「끝.」")
     if re.search(r"\S끝\.$", t) and not re.search(r"\s{2,}끝\.$|\s끝\.$", t):
-        out.append(f"「끝.」 앞은 띄운다: 「…{t[-12:]}」")
+        out.append(f"「끝.」 앞은 두 칸 띄운다: 「…{t[-12:]}」")
+    elif re.search(r"\S[ ]끝\.$", t):
+        out.append(f"「끝.」 앞은 두 칸(2타) 띄운다: 「…{t[-12:]}」")
     return out
 
 
@@ -99,6 +101,8 @@ def lint(paras):
     is_plan = any(re.search(r"계획\s*\((안|수정안)\)|기안", t) for t in texts[:8])
     has_attach = any(re.match(r"붙\s?임", t) for t in texts)
     is_letter = any(re.search(r"가정\s?통신문|학부모님", t) for t in texts[:15])   # 가정통신문은 날짜·학교장으로 맺는다
+    is_letter = is_letter or any(re.search(r"보\s?도\s?자\s?료", t) for t in texts[:6])   # 보도자료도 「끝.」을 쓰지 않는다
+    is_letter = is_letter or any(re.search(r"회\s?의\s?록|협\s?의\s?록", t) for t in texts[:6])   # 회의록은 확인 문구·서명으로 맺는다
     if (is_plan or has_attach) and not is_letter and not any(re.search(r"끝\.?\s*$", t) for t in texts):
         out.append("「끝.」 빠짐: 붙임 줄 끝(붙임이 없으면 본문 마지막 줄 끝)에 두 칸 띄우고 「끝.」을 붙이세요")
     for p in paras:
@@ -106,6 +110,10 @@ def lint(paras):
             if w not in seen:
                 seen.add(w)
                 out.append(w)
+    try:   # 본문 끝 붙임 줄 ↔ 뒤쪽 [붙임 n] 서식 제목 (개수·번호·이름)
+        out += attach_report(paras)["warnings"]
+    except Exception:  # noqa: BLE001 — 붙임 대조가 실패해도 다른 검사는 돌려준다
+        pass
     return out
 
 
@@ -142,6 +150,9 @@ def load_base_texts(work_path):
     return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else None
 
 
+BOILER = re.compile(r"위와\s*같이.*(확인|제출|신청|보고)합니다|아래와\s*같이.*합니다\.?$|^\s*\(?서명\)?\s*$|귀하\s*$")
+
+
 def leftovers(base_texts, paras, fixed=None):
     """양식(바탕 문서)의 글 가운데 새 문서에 그대로 남은 것.
     - ident: 날짜·전화·주소·금액·기관명처럼 문서마다 달라야 하는 값 (고정 사항·사용자가 준 값과 같으면 뺀다)
@@ -162,6 +173,8 @@ def leftovers(base_texts, paras, fixed=None):
                 seen.add(nv)
                 ident.append({"kind": kind, "text": v})
         n = NORM.sub("", t)
+        if BOILER.search(t):   # 「위와 같이 회의하였음을 확인합니다」처럼 양식이 일부러 둔 맺음 문구
+            continue
         if len(n) > 12 and one.sub(" ", t).strip() in new_lines and n not in COMMON and n not in seen and "○" not in t:
             seen.add(n)
             lines.append(t.strip()[:60])
@@ -226,3 +239,132 @@ def table_math(paras, where):
                 if qv is not None and uv is not None and qv * uv != amt:
                     out.append(f"예산표 계산이 다름: 표{tno} {r}행 「{cells.get((r, q))} × {cells.get((r, u))} = {amt:,}」 → 「{qv * uv:,}」")
     return out
+
+
+# ------------------------------------------------------------------ 붙임(본문 끝 붙임 줄 ↔ 뒤쪽 [붙임 n] 서식)
+# 붙임 서식 제목: 「[붙임 1] 참가 신청서」, 「[붙임] 보호자 동의서」, 교육청 양식의 「[서식 2] 개인정보 수집·이용 동의서」
+ATTACH_HEAD = re.compile(r"^\s*[\[［【〔]\s*(붙\s*임|서\s*식)\s*(\d+)?(?:\s*-\s*\d+)?\s*[\]］】〕]\s*(.*?)\s*$")
+ATTACH_LINE = re.compile(r"^\s*붙\s?임(?=[\s\d]|$)")
+SEPARATE = re.compile(r"별송|별도\s?보냄|따로\s?보냄|별도\s?제출|따로\s?제출")
+
+
+def _attach_name(s):
+    """비교용 이름: 공백·꺾쇠·「(안)」·부수 표기를 뺀다."""
+    s = re.sub(r"\(\s*(안|수정안)\s*\)", "", s)
+    s = re.sub(r"[「」『』\"'“”‘’<>〈〉《》\[\]()（）·ㆍ,]", "", s)
+    return NORM.sub("", s)
+
+
+def attach_headings(paras):
+    """뒤쪽 붙임 서식 제목 문단들: [{"pid", "kind": "붙임"|"서식", "n": 번호 또는 None, "name"}] (문서 순서)."""
+    out = []
+    for p in paras:
+        t = p["text"].strip()
+        if not t or len(t) > 60:
+            continue
+        m = ATTACH_HEAD.match(t)
+        if m:
+            out.append({"pid": p["pid"], "kind": NORM.sub("", m[1]), "n": int(m[2]) if m[2] else None, "name": m[3].strip()})
+    return out
+
+
+def attach_start(paras):
+    """붙임 서식이 시작되는 문단(첫 「[붙임 1]」·「[서식 1]」 제목)의 pid. 없으면 None.
+    paper.py serve·fit이 「본문 쪽수」만 셀 때 이 문단부터는 붙임으로 본다."""
+    hs = attach_headings(paras)
+    return hs[0]["pid"] if hs else None
+
+
+def attach_items(paras):
+    """본문 끝 붙임 줄에 적은 붙임 목록: [{"n", "name", "text", "separate"}].
+    「붙임  1. ○○ 계획(안) 1부.」 다음 줄 「2. ○○ 1부.  끝.」처럼 이어진 번호 줄까지 읽는다. 붙임 줄이 없으면 []."""
+    start = attach_start(paras)
+    order = [p["pid"] for p in paras]
+    stop = order.index(start) if start else len(paras)
+    texts = [p["text"].strip() for p in paras[:stop]]
+    at = None
+    for i, t in enumerate(texts):
+        if ATTACH_LINE.match(t) and not ATTACH_HEAD.match(t):
+            at = i                      # 마지막 붙임 줄(본문 앞쪽 표 칸 「붙임」 글보다 끝 쪽을 믿는다)
+    if at is None:
+        return []
+    chunk = [ATTACH_LINE.sub("", texts[at]).strip()]
+    j = at + 1
+    while not re.search(r"끝\.?\s*$", chunk[-1]) and j < len(texts) and j <= at + 15:
+        t = texts[j]
+        if not t:
+            j += 1
+            continue
+        if not re.match(r"\d{1,2}\.\s", t):
+            break
+        chunk.append(t)
+        j += 1
+    body = "\n".join(chunk)
+    body = re.sub(r"\s*끝\.?\s*$", "", body).strip()
+    parts = [x for x in re.split(r"(?:^|\n|\s{2,})(?=\d{1,2}\.\s)", body) if x.strip()]
+    items = []
+    for k, part in enumerate(parts if len(parts) > 1 or re.match(r"\d{1,2}\.\s", body) else [body], 1):
+        part = part.strip()
+        m = re.match(r"(\d{1,2})\.\s*(.*)$", part, re.S)
+        n, rest = (int(m[1]), m[2]) if m else (k, part)
+        name = re.sub(r"\s*(각\s*)?\d+\s*부\.?.*$", "", rest, flags=re.S).strip()
+        items.append({"n": n, "name": name, "text": part, "separate": bool(SEPARATE.search(part))})
+    return items
+
+
+def attach_report(paras):
+    """붙임 줄 ↔ 붙임 서식 제목 대조.
+    반환: {"items": 본문 붙임 목록, "headings": 뒤쪽 제목, "start": 첫 제목 pid,
+           "warnings": 서로 어긋난 것(lint·verify에 들어감), "hints": 확인만 할 것(서식이 하나도 없음 등)}"""
+    items = attach_items(paras)
+    heads = attach_headings(paras)
+    use = [h for h in heads if h["kind"] == "붙임"] or [h for h in heads if h["kind"] == "서식"]
+    made = [x for x in items if not x["separate"]]
+    warnings, hints = [], []
+    if use and not items:
+        if use[0]["kind"] == "붙임":
+            warnings.append(f"붙임 서식 {len(use)}개(「[붙임 1] …」)가 있는데 본문 끝에 「붙임  1. ○○ 1부.」 줄이 없습니다")
+    elif items and not use:
+        if made:
+            hints.append(f"본문 끝 붙임 줄에 {len(made)}개가 있는데 뒤쪽에 「[붙임 n] 이름」 서식이 없습니다. "
+                         "신청서·동의서·명단 같은 서식이면 「붙임 만들기」대로 같은 파일 뒤쪽에 만드세요(포스터·견적서처럼 따로 내는 파일이면 그대로 둠).")
+    elif items and use:
+        if len(made) != len(use) and len(items) != len(use):
+            warnings.append(f"붙임 개수가 맞지 않음: 본문 끝 붙임 줄 {len(made)}개 ↔ 뒤쪽 「[{use[0]['kind']} n]」 제목 {len(use)}개")
+        nums = [h["n"] for h in use]
+        if len(use) > 1 and nums != list(range(1, len(use) + 1)):
+            warnings.append("붙임 서식 제목 번호가 1부터 차례대로가 아님: " + ", ".join(f"[{h['kind']} {h['n'] or ''}]".replace(" ]", "]") for h in use))
+        for it, h in zip(made, use):
+            a, b = _attach_name(it["name"]), _attach_name(h["name"])
+            if a and b and a not in b and b not in a and "○" not in a + b:
+                warnings.append(f"붙임 {it['n']} 이름이 다름: 본문 「{it['name'][:30]}」 ↔ 서식 제목 「{h['name'][:30]}」")
+    return {"items": items, "headings": heads, "start": heads[0]["pid"] if heads else None,
+            "warnings": warnings, "hints": hints}
+
+
+def body_page_count(total_pages, paras, line_page):
+    """고정 쪽수를 견줄 「본문 쪽수」(붙임 서식 쪽은 뺌).
+    total_pages: 전체 쪽 수, line_page: {pid: 그 문단이 처음 보이는 쪽(1부터)} — paper.attach_pids·build_view·link가 돌려주는 것.
+    붙임 서식이 없거나 붙임 제목이 그려진 쪽을 못 찾으면 total_pages를 그대로 돌려준다.
+    첫 [붙임] 제목이 쪽 나눔으로 새 쪽에서 시작하면 그 앞쪽까지, 본문과 같은 쪽에서 시작하면 그 쪽까지를 본문으로 센다."""
+    start = attach_start(paras)
+    if not start or not line_page:
+        return total_pages
+    order = {p["pid"]: i for i, p in enumerate(paras)}
+    s = order[start]
+    after = [(order[k], pg) for k, pg in line_page.items() if k in order and order[k] >= s and pg]
+    if not after:
+        return total_pages
+    first_pg = min(after)[1]
+    shares = any(pg == first_pg for k, pg in line_page.items() if k in order and order[k] < s)
+    return max(1, min(total_pages, first_pg if shares else first_pg - 1))
+
+
+def pages_to_line_page(pages):
+    """paper.render_hangul 결과(쪽마다 lines에 pid가 붙은 것)를 {pid: 처음 보이는 쪽}으로."""
+    lp = {}
+    for n, pg in enumerate(pages, 1):
+        for l in pg.get("lines", []):
+            if l.get("pid"):
+                lp.setdefault(l["pid"], n)
+    return lp

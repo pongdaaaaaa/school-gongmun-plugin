@@ -71,6 +71,17 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         사용자의 더블클릭 수정은 그 자리에서 작업본에 바로 반영된다(이 명령이 고친다).
         「Claude에게 의견 전송」·「확정하고 한글 파일로 만들기」를 누르면 결과를 출력하고 끝난다.
 
+    python paper.py ready <작업폴더>
+        처음 한 번 준비 점검. 폴더 쓰기·휴지통·검토 화면 주소·한글 자동화를 미리 한 번씩 해서
+        「허용」 창이 작업 첫 1분에 몰려 뜨게 한다(뒤에서는 다시 묻지 않게).
+    python paper.py finish <작업본.hwpx> <최종.hwpx> [--keep]
+        확정 뒤 마무리. 작업 폴더에 작업기록.html(모든 판의 글·바뀐 곳·의견)을 만들고, 작업 중 생긴 것(시안 폴더·요청.md)은
+        휴지통으로 옮긴다(지우지 않음, --keep이면 남김). 사용자가 원래 넣어 둔 자료는 건드리지 않는다.
+        탐색기(맥은 Finder)로 최종 파일을 고른 채 폴더를 열고, 기다리던 검토 화면에 「완성」을 알린다.
+
+검토 화면 주소는 작업 폴더마다 정해진 포트(47100~47899)라서, 의견을 보낸 뒤 serve를 다시 띄우면
+열려 있던 화면이 스스로 새 판으로 바뀐다(새 창을 열지 않음). 화면이 닫혀 있으면 새로 연다.
+
 검토 결과(serve의 마지막 줄):
     {"ok": true, "event": "feedback"|"confirm"|"timeout", "version": 3,
      "comments": [{"pid": "p12", "no": 5, "page": 1, "para": "문단 글 앞부분", "text": "의견"}],
@@ -199,6 +210,13 @@ def _distribute(old_parts, new):
         new = old[:lead_ws] + new
     owner = [i for i, s in enumerate(old_parts) for _ in s]
     out = [""] * len(old_parts)
+    i0 = next((i for i, s in enumerate(old_parts) if s), 0)
+    lab = old_parts[i0]
+    if len(set(owner)) > 1 and old.startswith(lab) and 0 < len(lab.strip()) <= 6 and len(lab) < len(old) and new.startswith(lab.rstrip()):
+        cut = len(lab) if new.startswith(lab) else len(lab.rstrip())   # 「제목  」·「수신  」처럼 첫 조각이 짧은 꼬리표면 그 모양을 지킨다
+        out[i0] += new[:cut]
+        _assign(old[len(lab):], owner[len(lab):], new[cut:], out)
+        return out
     mo, mn = LABEL.match(old), LABEL.match(new)
     if mo and mn and mo.end() < len(old):   # 앞머리 꼬리표 「(기간)」와 나머지를 따로 맞춘다
         _assign(old[:mo.end()], owner[:mo.end()], new[:mn.end()], out)
@@ -1248,9 +1266,16 @@ def _measure(path, paras):
             for pid, ws in per.items()}
     _, data, _ = model(path)
     splits, orphans = analyze(pages, paras, para_looks(data, paras))
+    # 쪽수 맞추기는 본문에만: 뒤쪽 [붙임 n] 서식 쪽은 세지 않는다(붙임 쪽은 아래가 비는 게 보통이라 채움 검사에서도 뺀다)
+    body = len(pages)
+    try:
+        import checks as _ck
+        body = _ck.body_page_count(len(pages), paras, _ck.pages_to_line_page(pages))
+    except Exception:  # noqa: BLE001
+        pass
     global LAST_FILL
-    LAST_FILL = [round(max([l["y"] + l["h"] for l in pg["lines"] if l["y"] < 0.93] or [0]), 2) for pg in pages]
-    return info, len(pages), splits, orphans
+    LAST_FILL = [round(max([l["y"] + l["h"] for l in pg["lines"] if l["y"] < 0.93] or [0]), 2) for pg in pages[:body]]
+    return info, body, splits, orphans
 
 
 LAST_FILL = []
@@ -1788,8 +1813,9 @@ def enforce_locks(path, rec):
 PAGE = open(os.path.join(HERE, "paper_page.html"), encoding="utf-8").read() if os.path.exists(os.path.join(HERE, "paper_page.html")) else ""
 
 
-def build_page(state):
-    return (PAGE.replace("__STATE__", json.dumps(state, ensure_ascii=False).replace("</", "<\\/"))
+def build_page(state, versions=(), quiz=None):
+    j = lambda o: json.dumps(o, ensure_ascii=False).replace("</", "<\\/")
+    return (PAGE.replace("__STATE__", j(state)).replace("__VERS__", j(list(versions))).replace("__QUIZ__", j(quiz or {"items": []}))
             .replace("__TITLE__", html.escape(state["title"])).replace("__FOLDER__", html.escape(state["folder"]))
             .replace("__VER__", str(state["version"])))
 
@@ -1852,10 +1878,18 @@ class Session:
                 warnings.append(f"{o['page']}쪽 끝에 제목만 남음: 「{o['text']}」(확정 때 fit이 다음 쪽으로 붙입니다)")
         want = next((v for k, v in fixed.items() if k in ("쪽수", "분량")), None)
         m = re.search(r"\d+", str(want or ""))
-        if m and pages > int(m.group()):
-            warnings.append(f"고정 사항 쪽수 {m.group()}쪽인데 지금 {pages}쪽입니다(확정 때 맞춥니다)")
-        elif m and pages < int(m.group()) and not (re.search(r"정도|가량|내외|안팎|쯤", str(want)) and pages >= int(m.group()) - 1):
-            warnings.append(f"고정 사항 쪽수 {m.group()}쪽인데 지금 {pages}쪽입니다(내용이 모자랍니다. 보강할지 정해 주세요)")
+        import checks as _ck   # 고정 쪽수는 본문에만(붙임 서식 쪽은 따로)
+        try:
+            body = _ck.body_page_count(pages, paras, line_page)
+        except Exception:  # noqa: BLE001
+            body = pages
+        extra = f"(붙임 {pages - body}쪽 별도)" if body < pages else ""
+        if view["kind"] != "hangul":
+            extra += "(근사 그림 기준이라 실제 한글 쪽수와 다를 수 있음 — 이 경고만 보고 내용을 줄이지 말 것)"
+        if m and body > int(m.group()):
+            warnings.append(f"고정 사항 쪽수 {m.group()}쪽인데 지금 본문 {body}쪽입니다{extra}(확정 때 맞춥니다)")
+        elif m and body < int(m.group()) and not (re.search(r"정도|가량|내외|안팎|쯤", str(want)) and body >= int(m.group()) - 1):
+            warnings.append(f"고정 사항 쪽수 {m.group()}쪽인데 지금 본문 {body}쪽입니다{extra}(내용이 모자랍니다. 보강할지 정해 주세요)")
         locks = set(self.locks())
         sugg = {NORM.sub("", x) for x in load_suggestions(self.path)}
         rows, no = [], 0
@@ -1868,10 +1902,11 @@ class Session:
             rows.append({"pid": p["pid"], "no": no, "page": line_page.get(p["pid"], "-"), "table": p["table"],
                          "text": p["text"], "st": st, "shown": p["pid"] in line_page})
         key = re.compile(r"계획|안내|알림|개최|회의|협의|보고|결과|신청|협조|운영|통신|공고|공문")
-        title = next((r["text"].strip() for r in rows[:25] if key.search(r["text"]) and 6 <= len(r["text"].strip()) <= 60
+        rows_t = [dict(r, text=re.sub(r"^\s*제\s*목\s+", "", r["text"])) for r in rows]
+        title = next((r["text"].strip() for r in rows_t[:25] if key.search(r["text"]) and 6 <= len(r["text"].strip()) <= 60
                       and not re.search(r"[가-힣] [가-힣] [가-힣] [가-힣]", r["text"])), None) \
-            or next((r["text"].strip() for r in rows if len(r["text"].strip()) > 4), os.path.basename(self.path))
-        return {"version": version, "view": view, "pages": pages, "rows": rows, "fixed": fixed, "locks": sorted(locks),
+            or next((r["text"].strip() for r in rows_t if len(r["text"].strip()) > 4), os.path.basename(self.path))
+        return {"version": version, "view": view, "pages": pages, "approx": view["kind"] != "hangul", "rows": rows, "fixed": fixed, "locks": sorted(locks),
                 "warnings": extra_warn + warnings, "unfilled": unfilled, "nchg": sum(1 for r in rows if r["st"] == "chg"), "nsug": sum(1 for r in rows if r["st"] == "sug"),
                 "title": title[:60], "folder": os.path.basename(os.path.dirname(self.dir)) or os.path.basename(self.dir),
                 "questions": self.questions()}
@@ -1921,22 +1956,49 @@ def next_version(rec):
     return n + 1
 
 
+def _fixed_port(work_dir):
+    """작업 폴더마다 정해진 포트. 판이 바뀌어도 같은 주소라서 열려 있던 검토 화면이 새 판을 스스로 불러온다."""
+    import zlib
+    return 47100 + zlib.crc32(os.path.abspath(work_dir).encode("utf-8")) % 800
+
+
+def _versions_text(rec, upto):
+    """지난 판들의 글(비교용). 쪽 그림 없이 문단 글만 담아 가볍다."""
+    out = []
+    for n in range(1, upto + 1):
+        f = os.path.join(rec, f"v{n}.hwpx")
+        if not os.path.exists(f):
+            continue
+        try:
+            _, _, ps = model(f)
+        except Exception:  # noqa: BLE001
+            continue
+        out.append({"n": n, "texts": [p["text"] for p in ps if NORM.sub("", p["text"])]})
+    return out
+
+
+def _quiz():
+    qp = os.path.join(HERE, "quiz.json")
+    try:
+        return json.load(open(qp, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"items": [], "topics": {}}
+
+
+WAIT_PAGE = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>그리는 중</title>
+<style>body{margin:0;height:100vh;display:grid;place-items:center;font:15px/1.6 -apple-system,"Malgun Gothic",sans-serif;color:#4a4d58;background:#f6f7fa}
+.o{width:44px;height:44px;border-radius:50%;background:conic-gradient(#5a6d9c,#93a3c9,#c9d3ec,#5a6d9c);animation:s 1.4s linear infinite;margin:0 auto 14px;position:relative}
+.o:after{content:"";position:absolute;inset:5px;border-radius:50%;background:#f6f7fa}@keyframes s{to{transform:rotate(1turn)}}</style></head>
+<body><div><div class="o"></div>초안을 한글로 그리고 있어요…</div>
+<script>setInterval(async()=>{try{const r=await fetch('/ver',{cache:'no-store'});const j=await r.json();if(j.ready)location.reload()}catch(e){}},1200)</script></body></html>"""
+
+
 def cmd_serve(path, open_browser=True, timeout_min=180):
     ses = Session(path)
-    lock_warn = enforce_locks(ses.path, ses.rec)
     ver = next_version(ses.rec)
-    prev = os.path.join(ses.rec, f"v{ver - 1}.hwpx")
-    changed = set()
-    if os.path.exists(prev):
-        _, _, pp = model(prev)
-        _, _, cp = model(ses.path)
-        before = {p["text"] for p in pp}
-        changed = {p["text"] for p in cp if p["text"] not in before}
-    shutil.copyfile(ses.path, os.path.join(ses.rec, f"v{ver}.hwpx"))
-    st = ses.state(ver, changed, lock_warn)
-    latest = {"st": st}
-    page = build_page(st)
-    got, done = {}, threading.Event()
+    flags = {"ready": False, "last_poll": 0.0, "started": 0.0}
+    page_box, latest, got, done = {"html": WAIT_PAGE}, {}, {}, threading.Event()
+    import time as _t
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -1955,11 +2017,17 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
             return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8"))
 
         def do_GET(self):
-            if self.path.split("?")[0] in ("/", "/index.html"):
-                return self._send(200, page, "text/html")
+            p = self.path.split("?")[0]
+            if p == "/ver":   # 열려 있는 검토 화면이 「새 판 나왔나?」를 묻는 곳
+                flags["last_poll"] = _t.time()
+                return self._send(200, json.dumps({"v": ver, "ready": flags["ready"], "done": False}))
+            if p in ("/", "/index.html"):
+                return self._send(200, page_box["html"], "text/html")
             self._send(404, "{}")
 
         def do_POST(self):
+            if not flags["ready"]:
+                return self._send(503, '{"ok":false,"reason":"아직 그리는 중입니다"}')
             try:
                 body = self._json()
             except Exception:
@@ -1978,7 +2046,6 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 json.dump(body.get("fixed", {}), open(ses.fixed_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
                 s2 = ses.state(ver, changed, lock_warn)
                 latest["st"] = s2
-                # 화면은 경고만 바꾸므로 쪽 그림(한글 조판 PNG면 수 MB)은 싣지 않는다
                 return self._send(200, json.dumps({"ok": True, "state": {"warnings": s2["warnings"]}}, ensure_ascii=False))
             if self.path == "/feedback":
                 got.update(body)
@@ -1987,16 +2054,45 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 return
             self._send(404, "{}")
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    # 1) 정해진 포트를 먼저 연다(그리는 동안에도 열린 화면이 「그리는 중」을 알 수 있게)
+    srv = None
+    for p in (_fixed_port(os.path.dirname(ses.dir)), 0):
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", p), H)
+            break
+        except OSError:
+            continue
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"시안 주소: {url}", flush=True)
+    flags["started"] = _t.time()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    # 2) 판을 만들고 그린다
+    lock_warn = enforce_locks(ses.path, ses.rec)
+    prev = os.path.join(ses.rec, f"v{ver - 1}.hwpx")
+    changed = set()
+    if os.path.exists(prev):
+        _, _, pp = model(prev)
+        _, _, cp = model(ses.path)
+        before = {p["text"] for p in pp}
+        changed = {p["text"] for p in cp if p["text"] not in before}
+    shutil.copyfile(ses.path, os.path.join(ses.rec, f"v{ver}.hwpx"))
+    st = ses.state(ver, changed, lock_warn)
+    latest["st"] = st
+    page_box["html"] = build_page(st, _versions_text(ses.rec, ver - 1), _quiz())
+    flags["ready"] = True
+
+    # 3) 이미 열린 검토 화면이 있으면(지난 판에서 기다리던 화면이 /ver를 묻는다) 새 창을 열지 않는다
     if open_browser:
-        webbrowser.open(url)
+        _t.sleep(3.5)
+        if flags["last_poll"] < flags["started"]:
+            webbrowser.open(url)
     finished = done.wait(timeout_min * 60)
+    _t.sleep(0.3)   # 화면이 「보냈어요」를 받을 틈
     srv.shutdown()
+    srv.server_close()
     st = latest["st"]
-    result = {"ok": True, "version": ver, "worksheet": ses.path, "pages_render": st["pages"],
+    result = {"ok": True, "version": ver, "worksheet": ses.path, "url": url, "pages_render": st["pages"],
               "warnings": st["warnings"], "edited": ses.edited}
     if not finished:
         result["event"] = "timeout"
@@ -2004,7 +2100,6 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
     _, _, paras = model(ses.path)
     by = {p["pid"]: p for p in paras}
     rowno = {r["pid"]: r for r in st["rows"]}
-    # 의견이 글자열만 오거나(["…"]) pid가 없어도 죽지 않게: 전체 의견으로 받는다
     got["comments"] = [c if isinstance(c, dict) else {"pid": None, "text": str(c)} for c in got.get("comments", []) or []]
     for c in got["comments"]:
         c.setdefault("pid", None)
@@ -2017,16 +2112,217 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
     ses.save_locks(locks)
     if "fixed" in got:
         json.dump(got["fixed"], open(ses.fixed_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    for c in got["comments"]:   # 작업기록에서 「어느 문장의 의견인지」 보이게
+        c["para"] = (by.get(c.get("pid")) or {}).get("text", "")[:80]
     json.dump(got, open(os.path.join(ses.dir, f"피드백_v{ver}.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    confirm = got.get("action") == "confirm"
     result.update({
-        "event": "confirm" if got.get("action") == "confirm" else "feedback",
+        "event": "confirm" if confirm else "feedback",
         "comments": [{"pid": c["pid"], "no": rowno.get(c["pid"], {}).get("no"), "page": rowno.get(c["pid"], {}).get("page"),
                       "para": (by.get(c["pid"]) or {}).get("text", "")[:60], "text": c["text"]} for c in got.get("comments", [])],
         "overall": got.get("overall", ""), "locked": locks, "fixed": got.get("fixed", ses.fixed()),
         "answers": [a for a in got.get("answers", []) or [] if isinstance(a, dict) and str(a.get("a", "")).strip()],
-        "note": "answers(확인할 것에 대한 답)를 반영하고, 답한 질문은 시안/질문.json에서 뺀다. 직접 수정은 이미 작업본에 반영됨. 마감한 문단의 글과 고정 사항 값은 바꾸지 말 것. pid는 이 판 기준.",
+        "note": ("확정: fit·verify 뒤 작업 폴더에 「제목_1.0.hwpx」로 저장하고 곧바로 `paper.py finish <작업본> <최종.hwpx>`를 실행할 것(검토 화면이 기다리고 있음)."
+                 if confirm else
+                 "answers(확인할 것에 대한 답)를 반영하고, 답한 질문은 시안/질문.json에서 뺀다. 직접 수정은 이미 작업본에 반영됨. 마감한 문단의 글과 고정 사항 값은 바꾸지 말 것. pid는 이 판 기준. "
+                 "고친 뒤 곧바로 serve를 다시 실행할 것 — 사용자의 검토 화면이 같은 주소에서 새 판을 기다리고 있다(새 창은 열리지 않음)."),
     })
     return result
+
+
+# ================================================================ 준비 점검(처음 한 번)
+def cmd_ready(work):
+    """처음에 권한이 필요한 일을 한 번씩 미리 해 본다. 「허용」 창이 작업 첫 1분 안에 몰려서 뜨고, 뒤에서는 다시 묻지 않게."""
+    work = os.path.abspath(work)
+    out = {"ok": True, "folder": work, "checks": []}
+    add = lambda name, ok, note="": out["checks"].append({"name": name, "ok": bool(ok), "note": note})
+    os.makedirs(work, exist_ok=True)
+    probe = os.path.join(work, ".준비점검.txt")
+    try:
+        open(probe, "w", encoding="utf-8").write("5E_공문서 준비 점검")
+        add("작업 폴더 쓰기", True)
+    except OSError as e:
+        add("작업 폴더 쓰기", False, str(e))
+    add("휴지통으로 옮기기", to_trash(probe), "확정 뒤 작업 중 파일을 지우지 않고 휴지통으로 옮길 때 씁니다")
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", _fixed_port(work)), BaseHTTPRequestHandler)
+        srv.server_close()
+        add("검토 화면 주소", True, f"http://127.0.0.1:{_fixed_port(work)}/")
+    except OSError:
+        add("검토 화면 주소", True, "정해진 주소가 쓰이는 중이라 다른 주소를 씁니다(새 판마다 창이 새로 열릴 수 있음)")
+    if hangul_available():
+        tpl = os.path.join(os.path.dirname(HERE), "templates", "공문.hwpx")
+        try:
+            render_hangul(tpl)
+            add("한글 자동화", True, "한글이 「접근 허용」을 물으면 [모두 허용]을 눌러 주세요")
+        except Exception as e:  # noqa: BLE001
+            add("한글 자동화", False, f"{type(e).__name__}: {e}")
+    else:
+        add("한글 자동화(이 PC엔 한글 없음)", True, "근사 그림으로 보여 줍니다. 쪽수·줄바꿈이 실제와 다를 수 있어, 쪽 다듬기(fit)는 한글이 있는 PC에서만 됩니다")
+    out["ok"] = all(c["ok"] for c in out["checks"])
+    out["note"] = ("사용자에게: 지금 뜬 허용 창은 처음 한 번뿐이니 「항상 허용」(Claude)·「모두 허용」(한글)을 눌러 달라고 짧게 알린다. "
+                   "이후 검토·확정·폴더 열기까지 같은 명령만 쓰므로 다시 묻지 않는다.")
+    return out
+
+
+# ================================================================ 마무리(확정 뒤)
+def to_trash(p):
+    """지우지 않고 휴지통으로. 윈도우는 휴지통(되살리기 가능), 맥은 ~/.Trash."""
+    if not os.path.exists(p):
+        return False
+    if os.name == "nt":
+        q = p.replace("'", "''")
+        kind = "DeleteDirectory" if os.path.isdir(p) else "DeleteFile"
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::{kind}('{q}','OnlyErrorDialogs','SendToRecycleBin')"],
+                           capture_output=True, text=True)
+        return r.returncode == 0 and not os.path.exists(p)
+    trash = os.path.expanduser("~/.Trash")
+    if not os.path.isdir(trash):
+        return False
+    base = os.path.basename(p.rstrip("/\\"))
+    dst, i = os.path.join(trash, base), 1
+    while os.path.exists(dst):
+        i += 1
+        dst = os.path.join(trash, f"{base} {i}")
+    try:
+        shutil.move(p, dst)
+    except OSError:   # 휴지통에 쓸 권한이 없는 실행 환경(다른 AI의 샌드박스 등): 지우지 않고 그대로 둔다
+        return False
+    return True
+
+
+def reveal(p):
+    """탐색기(Finder)에서 그 파일을 고른 채 폴더를 연다."""
+    try:
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", p])
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(p)])
+        return True
+    except OSError:
+        return False
+
+
+def _count_files(p):
+    if os.path.isfile(p):
+        return 1
+    return sum(len(fs) for _, _, fs in os.walk(p))
+
+
+def write_record(ses_dir, final, out_html):
+    """작업기록.html: 모든 판의 글·바뀐 곳·주고받은 의견을 파일 하나에(다른 파일 없이 열림)."""
+    rec = os.path.join(ses_dir, ".기록")
+    vers = _versions_text(rec, next_version(rec) - 1) if os.path.isdir(rec) else []
+    fb = {}
+    for f in os.listdir(ses_dir):
+        m = re.fullmatch(r"피드백_v(\d+)\.json", f)
+        if m:
+            try:
+                fb[int(m[1])] = json.load(open(os.path.join(ses_dir, f), encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+    try:
+        _, _, fp = model(final)
+        final_texts = [p["text"] for p in fp if NORM.sub("", p["text"])]
+    except Exception:  # noqa: BLE001
+        final_texts = vers[-1]["texts"] if vers else []
+    nw = datetime.datetime.now()
+    data = {"title": os.path.splitext(os.path.basename(final))[0], "made": f"{nw.year}. {nw.month}. {nw.day}. {nw:%H:%M}",
+            "final": final_texts, "versions": vers, "feedback": {str(k): v for k, v in fb.items()}}
+    tpl = open(os.path.join(HERE, "record_page.html"), encoding="utf-8").read()
+    open(out_html, "w", encoding="utf-8").write(tpl.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
+                                                    .replace("__TITLE__", html.escape(data["title"])))
+
+
+def _refresh_preview_text(path):
+    """Preview/PrvText.txt(탐색기·한글 미리보기 글)를 지금 글로. 한글이 없는 PC에서는 resave를 못 해 양식 글이 남던 문제."""
+    import zipfile
+    try:
+        _, _, ps = model(path)
+        txt = "\r\n".join(p["text"].strip() for p in ps if p["text"].strip())[:1024]
+        zin = zipfile.ZipFile(path)
+        if "Preview/PrvText.txt" not in zin.namelist():
+            return False
+        tmp = path + ".tmp"
+        with zipfile.ZipFile(tmp, "w") as zout:
+            for it in zin.infolist():
+                b = txt.encode("utf-8") if it.filename == "Preview/PrvText.txt" else zin.read(it.filename)
+                zout.writestr(it, b, compress_type=it.compress_type)
+        zin.close()
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def cmd_finish(path, final, keep=False, wait_s=25):
+    """확정 뒤 마무리: 작업기록.html을 만들고, 작업 중 생긴 파일(시안 폴더·요청.md)은 휴지통으로, 탐색기로 폴더를 연다.
+    사용자의 자료(폴더에 원래 있던 파일)는 건드리지 않는다. 열려 있는 검토 화면에는 「완성」을 알린다."""
+    import time as _t
+    ses_dir = os.path.dirname(os.path.abspath(path))
+    work = os.path.dirname(ses_dir)
+    final = os.path.abspath(final)
+    if not os.path.exists(final):
+        return {"ok": False, "reason": f"최종 한글 파일이 없습니다: {final}"}
+    out_dir = os.path.dirname(final)
+    _refresh_preview_text(final)
+    rec_html = os.path.join(out_dir, "작업기록.html")
+    write_record(ses_dir, final, rec_html)
+    trashed, failed = [], []
+    if not keep:
+        for p in (ses_dir, os.path.join(work, "요청.md")):
+            if os.path.exists(p) and os.path.abspath(p) != final:
+                n = _count_files(p)
+                (trashed if to_trash(p) else failed).append({"path": p, "files": n})
+    left = sorted(f for f in os.listdir(out_dir) if not f.startswith("."))
+    info = {"v": 0, "ready": True, "done": True, "file": os.path.basename(final), "folder": out_dir,
+            "files": left, "record": os.path.basename(rec_html), "trashed": sum(t["files"] for t in trashed)}
+    opened = False if os.environ.get("GONGMUN_NO_REVEAL") else reveal(final)   # 시험할 때는 폴더를 열지 않음
+    info["opened"] = opened
+    info["os"] = "win" if os.name == "nt" else ("mac" if sys.platform == "darwin" else "etc")
+    seen = threading.Event()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path.split("?")[0] == "/ver":
+                b = json.dumps(info, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                seen.set()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            if self.path == "/reveal":
+                reveal(final)
+            self.send_response(200)
+            self.end_headers()
+
+    srv = None
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", _fixed_port(work)), H)
+    except OSError:
+        pass
+    if srv:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        if seen.wait(wait_s):
+            _t.sleep(4)   # 「폴더 다시 열기」 단추를 누를 틈
+        srv.shutdown()
+        srv.server_close()
+    return {"ok": True, "final": final, "record": rec_html, "opened_folder": opened, "trashed": trashed, "trash_failed": failed,
+            "left_in_folder": left, "page_notified": seen.is_set(),
+            "note": "사용자에게 최종 파일 경로, 폴더를 열었는지(opened_folder), 작업 중 파일을 휴지통으로 옮긴 것만 짧게 알린다."}
 
 
 # ================================================================ 실행
@@ -2050,6 +2346,10 @@ def main():
         print("\n".join(out) or __doc__)
         return 0
     cmd, path = a[0], (a[1] if len(a) > 1 else "")
+    if cmd == "ready":
+        res = cmd_ready(path or os.getcwd())
+        print(json.dumps(res, ensure_ascii=False), flush=True)
+        return 0
     if not os.path.exists(path):
         print(json.dumps({"ok": False, "reason": f"작업본이 없습니다: {path}"}, ensure_ascii=False))
         return 1
@@ -2127,6 +2427,11 @@ def main():
         res = cmd_fit(path, int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a, "--report" in a)
     elif cmd == "serve":
         res = cmd_serve(path, "--no-open" not in a, float(a[a.index("--timeout") + 1]) if "--timeout" in a else 180)
+    elif cmd == "finish":
+        if len(a) < 3:
+            res = {"ok": False, "reason": "사용법: paper.py finish <작업본.hwpx> <최종.hwpx> [--keep]"}
+        else:
+            res = cmd_finish(path, a[2], "--keep" in a)
     else:
         res = {"ok": False, "reason": f"알 수 없는 명령: {cmd} (python paper.py --help)"}
         print(json.dumps(res, ensure_ascii=False), flush=True)
