@@ -19,6 +19,7 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         keep: 다음 내용과 같은 쪽에. 머리말·꼬리말은 블록을 빼도 남고, 쓰지 않는 양식 그림은 지운다.
         "suggest": true인 블록은 넣은 글에 바로 노란 「제안」 표시(suggest를 따로 부르지 않음).
         결과에 새 pid 목록(paras)과 rhwp 쪽수(layout.body_pages)가 함께 나온다 — 따로 paras·fit --report를 부르지 않는다.
+        처음 부를 때 양식 사본을 .기록/arrange-base.hwpx에 저절로 남긴다. 다시 짤 때는 --fresh(그 사본에서 새로).
         블록마다 "align": "c|l|r|j", "bold": true/false, "pt": 12 (그 줄만). 글에 \\n을 넣으면 같은 모양 문단 여러 줄.
         표가 없는 블록에 "table"을 주면 기본 표 디자인을 이 문서 본문 글꼴로 만들어 넣는다(양식에 표가 없을 때).
     python paper.py table <작업본.hwpx> <표 안 pid> @표.json
@@ -807,6 +808,10 @@ def link_lines(texts, paras):
             for j in range(i, min(i + 15, len(cand))):
                 ppid, pt = cand[j]
                 rest = pt[used.get(ppid, 0):]
+                # 「○ ○」처럼 빈칸 표시만 있는 짧은 줄은 문단 글 전체와 같을 때만 짝짓는다
+                # (붙임 서식의 「○○」 칸이 본문 끝 「○○중학교장」에 붙어 본문 쪽수를 1쪽 더 세던 문제)
+                if not k.strip("○◯") and rest != k:
+                    continue
                 if rest.startswith(k):
                     pid = ppid
                     used[ppid] = used.get(ppid, 0) + len(k)
@@ -1137,6 +1142,76 @@ def render_rhwp(path):
     return out
 
 
+HIDE_HEADER = ('<hp:ctrl><hp:pageHiding hideHeader="1" hideFooter="0" hideMasterPage="0" hideBorder="0" '
+               'hideFill="0" hidePageNum="0"/></hp:ctrl>')
+
+
+def hide_header_on_attachments(path):
+    """양식 머리말(학교 로고·교육 목표 그림 등)이 뒤쪽 [붙임 n] 서식 쪽에도 반복되던 것을, 붙임 제목이 있는 쪽에서만 감춘다
+    (한글의 「현재 쪽만 감추기」). 머리말이 없는 문서는 그대로."""
+    infos, data, paras = model(path)
+    done = []
+    for n in hx.sections(data):
+        t = data[n].decode("utf-8")
+        if "<hp:header" not in t:
+            continue
+        tops = {}
+        for p in paras:
+            if p["sec"] == n and re.match(r"\s*\[\s*붙임\s*\d+\s*\]", p["text"]):
+                top = next((q for q in paras if q["pid"] == p["outer"]), p)
+                tops[top["start"]] = (top, p["text"].strip()[:30])
+        for st, (top, txt) in sorted(tops.items(), reverse=True):
+            seg = t[top["start"]:top["end"]]
+            m = re.search(r"<hp:run\b[^>]*>", seg)
+            if not m or 'hideHeader="1"' in seg[:m.end() + len(HIDE_HEADER) + 50]:
+                continue
+            k = top["start"] + m.end()
+            t = t[:k] + HIDE_HEADER + t[k:]
+            done.append(txt)
+        data[n] = t.encode("utf-8")
+    if done:
+        hx.save(path, infos, data)
+    return done
+
+
+def _arrange_base(path):
+    return os.path.join(os.path.dirname(os.path.abspath(path)), ".기록", "arrange-base.hwpx")
+
+
+def cmd_arrange_full(path, spec, fresh=False):
+    """arrange + 뒷일 한 번에: 처음 부를 때 양식 사본을 .기록에 저절로 남기고(--fresh면 그 사본에서 다시 짬),
+    붙임 쪽 머리말 감추기, "suggest": true 블록 제안 표시, 새 pid 목록·rhwp 쪽수까지."""
+    import blocks
+    base = _arrange_base(path)
+    if fresh and os.path.exists(base):
+        shutil.copyfile(base, path)
+    elif not os.path.exists(base):
+        os.makedirs(os.path.dirname(base), exist_ok=True)
+        shutil.copyfile(path, base)
+    res = blocks.cmd_arrange(path, spec)
+    if not res.get("ok"):
+        return res
+    hid = hide_header_on_attachments(path)
+    if hid:
+        res["header_hidden_on"] = hid
+    ps_ = model(path)[2]
+    sg = [t for e in spec.get("blocks", []) if isinstance(e, dict) and e.get("suggest")
+          for t in ([e.get("text")] if e.get("text") else []) + list((e.get("texts") or {}).values())]
+    sg = [ln for t in sg for ln in str(t).split("\n") if NORM.sub("", ln)]
+    if sg:   # 보강 블록에 "suggest": true면 따로 suggest를 부르지 않아도 노란 제안 표시
+        have = {NORM.sub("", p["text"]): p["text"] for p in ps_}
+        cur = load_suggestions(path)
+        cur += [have[NORM.sub("", t)] for t in sg if NORM.sub("", t) in have and have[NORM.sub("", t)] not in cur]
+        os.makedirs(os.path.dirname(_sugg_path(path)), exist_ok=True)
+        json.dump(cur, open(_sugg_path(path), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        res["suggested"] = len(cur)
+    res["paras"] = short_paras(ps_)
+    res["layout"] = quick_pages(path, ps_)
+    res["note"] = ("뼈대를 새로 짰습니다. 아래 paras가 새 pid입니다(따로 paras를 부르지 않아도 됨). layout.body_pages로 넘침을 보고, "
+                   "넘치면 layout.last_page_starts(본문 끝쪽에 밀려난 문단)를 보고 보강 블록을 줄여 `arrange --fresh`로 다시 짭니다.")
+    return res
+
+
 def quick_pages(path, paras=None):
     """rhwp로 쪽수만 빨리(0.5초 안팎). 초안을 짜면서 넘치는지 바로 보려고 arrange·set 결과에 붙인다."""
     try:
@@ -1150,7 +1225,15 @@ def quick_pages(path, paras=None):
         except Exception:  # noqa: BLE001
             body = len(pages)
         fill = round(max([l["y"] + l["h"] for l in pages[body - 1]["lines"] if l["y"] < 0.93] or [0]), 2) if body else 0
-        return {"pages": len(pages), "body_pages": body, "last_body_fill": fill, "engine": "rhwp"}
+        out = {"pages": len(pages), "body_pages": body, "last_body_fill": fill, "engine": "rhwp"}
+        if body >= 2:   # 넘칠 때 무엇을 줄일지 고르기 쉽게: 본문 끝쪽에 있는 문단 글 앞부분
+            txt = {p["pid"]: p["text"] for p in paras}
+            seen_ = []
+            for l in pages[body - 1]["lines"]:
+                if l.get("pid") and l["pid"] not in seen_:
+                    seen_.append(l["pid"])
+            out["last_page_starts"] = [[k, txt.get(k, "")[:30]] for k in seen_[:8]]
+        return out
     except Exception as e:  # noqa: BLE001
         return {"error": str(e)[:120]}
 
@@ -2395,6 +2478,12 @@ def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False):
             pages = int(m.group()) if m else None
         except Exception:  # noqa: BLE001
             pages = None
+    try:
+        hid = hide_header_on_attachments(path)
+        if hid:
+            out["header_hidden_on"] = hid
+    except Exception:  # noqa: BLE001
+        pass
     out["fit"] = cmd_fit(path, pages, shrink)
     if out["fit"].get("ok") and pages and out["fit"].get("pages", 0) > pages:
         over = {"pages": out["fit"]["pages"], "target_pages": pages}
@@ -2576,22 +2665,10 @@ def main():
             if arg.startswith("@") or (os.path.exists(arg) and arg.lower().endswith(".json")):
                 arg = open(arg.lstrip("@"), encoding="utf-8-sig").read()
             spec = json.loads(arg)
-            res = blocks.cmd_table(path, a[2], spec) if cmd == "table" else blocks.cmd_arrange(path, spec)
-            if cmd == "arrange" and res.get("ok"):
-                ps_ = model(path)[2]
-                sg = [t for e in spec.get("blocks", []) if isinstance(e, dict) and e.get("suggest")
-                      for t in ([e.get("text")] if e.get("text") else []) + list((e.get("texts") or {}).values())]
-                sg = [ln for t in sg for ln in str(t).split("\n") if NORM.sub("", ln)]
-                if sg:   # 보강 블록에 "suggest": true면 따로 suggest를 부르지 않아도 노란 제안 표시
-                    have = {NORM.sub("", p["text"]): p["text"] for p in ps_}
-                    cur = load_suggestions(path)
-                    cur += [have[NORM.sub("", t)] for t in sg if NORM.sub("", t) in have and have[NORM.sub("", t)] not in cur]
-                    os.makedirs(os.path.dirname(_sugg_path(path)), exist_ok=True)
-                    json.dump(cur, open(_sugg_path(path), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-                    res["suggested"] = len(cur)
-                res["paras"] = short_paras(ps_)
-                res["layout"] = quick_pages(path, ps_)
-                res["note"] = "뼈대를 새로 짰습니다. 아래 paras가 새 pid입니다(따로 paras를 부르지 않아도 됨). layout.body_pages로 넘침을 보세요."
+            if cmd == "arrange":
+                res = cmd_arrange_full(path, spec, fresh="--fresh" in a)
+            else:
+                res = blocks.cmd_table(path, a[2], spec)
     elif cmd == "set":
         arg = a[2]
         if arg.startswith("@") or (os.path.exists(arg) and arg.lower().endswith(".json")):
