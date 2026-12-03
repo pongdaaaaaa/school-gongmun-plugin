@@ -398,9 +398,11 @@ def outline(path):
         if "<hp:secPr" in seg:
             e["setup"] = "구역 설정(쪽 크기·머리말)이 든 첫 문단 — arrange가 알아서 옮김"
         hf = [x for x in ins if hx.element_span(t, x["start"] + 3, "header") or hx.element_span(t, x["start"] + 3, "footer")]
+        hf_ids = {x["pid"] for x in hf}
+        ins = [x for x in ins if x["pid"] not in hf_ids]   # 머리말 문단은 inner에 넣지 않는다(texts로 바꿀 수 없어 헷갈림)
         if hf:
             e["header_footer"] = [{"pid": x["pid"], "text": x["text"].strip()[:40]} for x in hf if x["text"].strip()]
-            e["header_note"] = "이 블록에 머리말·꼬리말이 들어 있다. 블록을 빼도 arrange가 머리말은 남긴다. 머리말 글은 그 블록을 쓸 때 texts로, 안 쓰면 arrange의 header_texts로 바꾼다."
+            e["header_note"] = "이 블록에 머리말·꼬리말이 들어 있다. 블록을 빼도 arrange가 머리말은 남긴다. 머리말 글은 언제나 arrange의 header_texts로 바꾼다(texts에 넣으면 「블록 안 문단이 아님」 오류)."
         if p.get("pb"):
             e["page_break"] = True
         pc = sorted(set(re.findall(r"<hp:ctrl>\s*<hp:(newNum|pageHiding|pageNum|header|footer)", seg)))
