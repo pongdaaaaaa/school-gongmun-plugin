@@ -2065,9 +2065,11 @@ class Session:
         pages = len(view["pages"]) if view["kind"] in ("hangul", "rhwp") else len(re.findall(r'<g data-page="', view["svg"]))
         fixed = self.fixed()
         warnings, unfilled = check(paras, fixed)
-        if view["kind"] == "hangul":
+        if view["kind"] in ("hangul", "rhwp"):
             _, data_, _ = model(self.path)
             sp, orph = analyze(view["pages"], paras, para_looks(data_, paras))
+            if view["kind"] == "rhwp":
+                sp = []   # rhwp 줄 나눔은 한글과 조금 달라 낱말 잘림 경고는 한글 조판에서만
             if sp:
                 warnings.append(f"줄 끝에서 낱말이 잘린 곳 {len(sp)}곳(확정 때 fit이 어절 단위로 고칩니다): " + ", ".join(x["at"] for x in sp[:3]))
             for o in orph:
