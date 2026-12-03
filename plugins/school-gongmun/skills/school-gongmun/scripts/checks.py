@@ -246,6 +246,8 @@ def table_math(paras, where):
 ATTACH_HEAD = re.compile(r"^\s*[\[［【〔]\s*(붙\s*임|서\s*식)\s*(\d+)?(?:\s*-\s*\d+)?\s*[\]］】〕]\s*(.*?)\s*$")
 ATTACH_LINE = re.compile(r"^\s*붙\s?임(?=[\s\d]|$)")
 SEPARATE = re.compile(r"별송|별도\s?보냄|따로\s?보냄|별도\s?제출|따로\s?제출")
+# 뒤쪽에 실제로 만드는 서식(SKILL C-3 목록). 이 말이 없는 붙임(「발표회 운영 계획」·포스터·사진·견적서)은 따로 있는 파일일 수 있다
+FORM_WORD = re.compile(r"신청서|동의서|회신서|명단|명부|서명부|일정표|분담표|산출표|설문|점검표|수칙|유의\s?사항|약도|안건|확인서|계획서|양식|서식|조사서|평가표|기록표|결과\s?보고서")
 
 
 def _attach_name(s):
@@ -329,6 +331,12 @@ def attach_report(paras):
             hints.append(f"본문 끝 붙임 줄에 {len(made)}개가 있는데 뒤쪽에 「[붙임 n] 이름」 서식이 없습니다. "
                          "신청서·동의서·명단 같은 서식이면 「붙임 만들기」대로 같은 파일 뒤쪽에 만드세요(포스터·견적서처럼 따로 내는 파일이면 그대로 둠).")
     elif items and use:
+        forms_ = [x for x in made if FORM_WORD.search(x["name"])]
+        if len(made) != len(use) and len(items) != len(use) and len(forms_) == len(use):
+            # 서식 말이 든 줄 수가 [붙임 n] 수와 같으면 나머지는 따로 있는 파일로 본다(경고 대신 확인만)
+            others = [x["name"][:20] for x in made if x not in forms_]
+            hints.append(f"붙임 줄의 「{'」·「'.join(others)}」은(는) 따로 있는 파일로 봤습니다(뒤쪽 서식 없음). 서식이면 뒤쪽에 만드세요.")
+            made = forms_
         if len(made) != len(use) and len(items) != len(use):
             warnings.append(f"붙임 개수가 맞지 않음: 본문 끝 붙임 줄 {len(made)}개 ↔ 뒤쪽 「[{use[0]['kind']} n]」 제목 {len(use)}개")
         nums = [h["n"] for h in use]

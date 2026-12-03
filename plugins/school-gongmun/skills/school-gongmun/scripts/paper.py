@@ -2532,7 +2532,7 @@ def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False):
     if os.path.exists(final) and not overwrite:
         return {"ok": False, "reason": f"같은 이름의 파일이 있습니다(덮어쓰지 않음): {final}",
                 "hint": "이번 작업에서 방금 finalize로 만든 파일을 고쳐 다시 만들 때만 --overwrite를 붙이세요. 사용자가 원래 갖고 있던 파일이면 _1.1처럼 새 이름으로."}
-    out = {"ok": True}
+    out = {"ok": True, "over_pages": None, "header_hidden_on": []}
     if pages is None:   # 고정 사항에 쪽수가 있으면 그것으로
         try:
             fx = Session(path).fixed()
@@ -2786,6 +2786,12 @@ def main():
         res = {"ok": False, "reason": f"알 수 없는 명령: {cmd} (python paper.py --help)"}
         print(json.dumps(res, ensure_ascii=False), flush=True)
         return 1
+    if cmd in ("clone", "delete", "clone-row", "delete-row", "clone-col", "delete-col") and isinstance(res, dict) and res.get("ok") is not False:
+        try:   # 구조를 바꾸면 pid가 밀린다: 새 목록을 같이 줘서 paras를 또 부르지 않게
+            _, d_, ps_ = model(path)
+            res["paras"] = short_paras(ps_, d_)
+        except Exception:  # noqa: BLE001
+            pass
     print(json.dumps(res, ensure_ascii=False), flush=True)
     return 0
 
