@@ -421,7 +421,7 @@ def outline(path):
             else:
                 e["kind"] = f"표 {rc.group(1) if rc else '?'}행×{cc.group(1) if cc else '?'}열" + (" (합친 칸 있음)" if merged else "")
             e["text"] = " | ".join(txt)[:80]
-            e["inner"] = [{"pid": x["pid"], "text": x["text"].strip()[:30], "look": looks.get(x["pid"], "")}
+            e["inner"] = [{"pid": x["pid"], "text": x["text"].strip()[:60], "look": looks.get(x["pid"], "")}
                           for x in ins if x["text"].strip()][:80]   # 큰 양식 표(회의록 9행)도 칸 글을 모두(전에는 10개에서 끊겨 paras를 또 불렀다)
             wm = re.search(r'<hp:sz width="(\d+)"', tb)
             if wm:

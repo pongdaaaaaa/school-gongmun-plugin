@@ -17,6 +17,9 @@
 - outline이 머리말 문단을 `inner`에 넣어 texts로 바꾸려다 오류 나던 것(머리말은 언제나 `header_texts`).
 - 의견에 고정 사항의 새 값을 직접 적었으면 묻지 않고 고정.json을 고친다(serve 안내와 SKILL이 엇갈렸음). 확정 안내를 finalize → verify → finish로 통일. suggest 결과를 `marked`·`suggested_total`로.
 - (회의록 흐름 시험) outline이 큰 표의 칸 글을 10개에서 끊어 paras를 또 부르던 것(80개까지). finish가 검토 화면을 25초 기다리던 것을 12초로. 서명부 행 수(이름을 알면 인원 + 빈 행 2개) 안내 통일, 기본 회의록 attach_from.
+- (가정통신문 재시험) 「끝 줄 잘림」은 rhwp가 높이 고정 칸을 한글보다 조금 높게 잡아 생기는 것이었다(양식 원본도 rhwp로는 학교장 줄이 2쪽). 그림용 사본에서만 그 칸을 3% 낮춰 맞추고, 「본문을 줄여야」라던 틀린 경고를 「확정 때 줄간격으로 맞춤」으로.
+- `set`: 글 조각 하나라도 애매하면 아무것도 바꾸지 않는다(일부만 바뀐 채 실패로 나와 헷갈렸다). arrange `paras`에 표를 품은 빈 문단도(지우면 표째). outline 칸 글 60자까지(주소 칸 끝 URL이 잘려 양식 글이 남을 뻔함).
+- 고정 사항 대조에서 「·」「,」 같은 구분 기호 차이는 같은 값으로 본다. arrange·finalize 결과의 `header_hidden_on`·`links_removed` 키를 늘 넣는다.
 - `scripts/selftest.py`: 사람 손 없이 초안 → 그림 → 확정 → 마무리를 돌려 시간과 통과 여부를 JSON으로(맥 2.5초).
 - 첫 초안 빠르게: `arrange` 결과에 새 pid 목록·rhwp 쪽수(`layout`)를 함께 내고, 블록에 `"suggest": true`면 바로 제안 표시. `set`은 글 조각으로 문단 찾기, `--pages`·`--paras`. SKILL에 「빠른 길(명령 3~4번)」.
 

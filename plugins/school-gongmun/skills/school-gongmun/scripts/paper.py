@@ -1128,6 +1128,15 @@ def render_rhwp(path):
         raise RuntimeError("rhwp를 쓸 수 없습니다(Node.js·npm 필요)")
     infos, data = hx.load(path)
     strip_lineseg(data)   # 옛 줄 배치 캐시를 지워 지금 글로 다시 배치하게
+    # 쪽 전체를 덮는 큰 표의 높이 고정 칸(기본 가정통신문 본문 칸): rhwp는 한글보다 조금 높게 잡아 끝 행(날짜·○○중학교장)을
+    # 그리지 않거나 다음 쪽으로 민다. 그림용 사본에서만 그 칸을 3% 낮춰 한글 조판에 맞춘다(파일은 그대로).
+    for n in hx.sections(data):
+        t = data[n].decode("utf-8")
+        hs = [int(h) for h in re.findall(r'<hp:cellSz width="\d+" height="(\d+)"/>', t)]
+        if hs and max(hs) > 40000:
+            mx = max(hs)
+            t = t.replace(f'height="{mx}"/>', f'height="{int(mx * 0.97)}"/>')
+            data[n] = t.encode("utf-8")
     tmpdir = tempfile.mkdtemp(prefix="gongmun-rhwp-")
     tmp = os.path.join(tmpdir, "r.hwpx")
     hx.save(tmp, infos, data)
@@ -1192,9 +1201,7 @@ def cmd_arrange_full(path, spec, fresh=False):
     res = blocks.cmd_arrange(path, spec)
     if not res.get("ok"):
         return res
-    hid = hide_header_on_attachments(path)
-    if hid:
-        res["header_hidden_on"] = hid
+    res["header_hidden_on"] = list(reversed(hide_header_on_attachments(path)))
     # texts로 새 글을 넣은 문단에 양식의 옛 하이퍼링크(보라 밑줄)가 남던 것: set과 같게 링크를 걷는다
     given = {NORM.sub("", ln) for e in spec.get("blocks", []) if isinstance(e, dict)
              for t in ([e.get("text")] if e.get("text") else []) + list((e.get("texts") or {}).values())
@@ -1204,7 +1211,7 @@ def cmd_arrange_full(path, spec, fresh=False):
               and 'type="HYPERLINK"' in d_[p["sec"]].decode("utf-8")[p["start"]:p["end"]]}
     if linked:
         set_texts(path, linked)
-        res["links_removed"] = len(linked)
+    res["links_removed"] = len(linked)
     infos_, data_, ps_ = model(path)
     sg = [t for e in spec.get("blocks", []) if isinstance(e, dict) and e.get("suggest")
           for t in ([e.get("text")] if e.get("text") else []) + list((e.get("texts") or {}).values())]
@@ -1253,7 +1260,7 @@ def quick_pages(path, paras=None):
         ct = cut_tail(paras, lp)
         if ct:
             out["cut_tail"] = ct
-            out["cut_note"] = "본문 끝 줄이 쪽 그림에 안 나옵니다(고정 높이 표가 넘침). 본문을 몇 줄 줄여 다시 보세요 — 쪽수가 맞아 보여도 넘친 것입니다."
+            out["cut_note"] = "본문 끝 줄이 쪽 그림에 안 나옵니다(고정 높이 칸이 넘쳤을 수 있음). 확정 때 fit이 줄간격으로 맞추니 내용을 지우지 말고 그대로 둡니다."
         if body >= 2:   # 넘칠 때 무엇을 줄일지 고르기 쉽게: 본문 끝쪽에 있는 문단 글 앞부분
             txt = {p["pid"]: p["text"] for p in paras}
             seen_ = []
@@ -1269,8 +1276,13 @@ def quick_pages(path, paras=None):
 def short_paras(paras, data=None):
     """빈 문단을 뺀 [pid, 글(, 표 칸 위치)] 목록(arrange·set 뒤 paras를 따로 부르지 않아도 되게)."""
     where = cell_positions(data, paras) if data is not None else {}
-    return [[p["pid"], p["text"][:80]] + ([where[p["pid"]]] if p["pid"] in where else [])
-            for p in paras if NORM.sub("", p["text"])]
+    out = []
+    for p in paras:
+        if NORM.sub("", p["text"]):
+            out.append([p["pid"], p["text"][:80]] + ([where[p["pid"]]] if p["pid"] in where else []))
+        elif data is not None and "<hp:tbl" in data[p["sec"]].decode("utf-8")[p["start"]:p["end"]]:
+            out.append([p["pid"], "(표를 품은 문단 — 지우면 표째 지워짐)"] + ([where[p["pid"]]] if p["pid"] in where else []))
+    return out
 
 
 def resolve_text_keys(paras, changes):
@@ -1876,7 +1888,9 @@ def check(paras, fixed):
         if not v or k in ("쪽수", "분량"):
             continue
         parts = [x.strip() for x in re.split(r"[,，、/]", v)] if "참석자" in k else [v]
-        miss = [x for x in parts if x and NORM.sub("", x) not in ns]
+        sep = re.compile(r"[·,，、/ㆍ‧]")   # 「필기도구·물·도시락」과 「필기도구, 물, 도시락」은 같은 값
+        ns2 = sep.sub("", ns)
+        miss = [x for x in parts if x and NORM.sub("", x) not in ns and sep.sub("", NORM.sub("", x)) not in ns2]
         if miss:
             warnings.append(f"고정 사항 「{k}: {', '.join(miss)}」이(가) 문서에 없습니다")
     return warnings, unfilled
@@ -2136,7 +2150,7 @@ class Session:
         if view["kind"] in ("rhwp", "hangul"):
             ct = cut_tail(paras, line_page)
             if ct:
-                warnings.append(f"본문 끝 「{ct[-1][1]}」 등 {len(ct)}줄이 쪽 그림에 안 보입니다(표 칸이 넘침). 본문을 몇 줄 줄여야 합니다")
+                warnings.append(f"본문 끝 「{ct[-1][1]}」 등 {len(ct)}줄이 쪽 그림에 안 보입니다(칸이 넘쳤을 수 있음 — 확정 때 줄간격으로 맞춥니다)")
         locks = set(self.locks())
         sugg = {NORM.sub("", x) for x in load_suggestions(self.path)}
         rows, no = [], 0
@@ -2528,9 +2542,7 @@ def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False):
         except Exception:  # noqa: BLE001
             pages = None
     try:
-        hid = hide_header_on_attachments(path)
-        if hid:
-            out["header_hidden_on"] = hid
+        out["header_hidden_on"] = list(reversed(hide_header_on_attachments(path)))
     except Exception:  # noqa: BLE001
         pass
     out["fit"] = cmd_fit(path, pages, shrink)
@@ -2726,11 +2738,12 @@ def main():
         paras0 = model(path)[2]
         before_n = len(paras0)
         ch_, amb = resolve_text_keys(paras0, ch_)
-        missing = set_texts(path, ch_)
+        # 하나라도 애매하면 아무것도 바꾸지 않는다(일부만 바뀐 채 ok:false가 나와 헷갈렸다)
+        missing = set_texts(path, ch_) if not amb else []
         res = {"ok": not missing and not amb, "missing": missing}
         if amb:
             res["ambiguous"] = amb
-            res["ambiguous_note"] = "글 조각으로 찾은 문단이 없거나 여럿입니다. 더 긴 조각이나 pid로 주세요."
+            res["ambiguous_note"] = "글 조각으로 찾은 문단이 없거나 여럿입니다. 아무것도 바꾸지 않았습니다 — 더 긴 조각이나 pid로 고쳐 다시 주세요."
         paras1 = model(path)[2]
         if "--pages" in a:
             res["layout"] = quick_pages(path, paras1)
