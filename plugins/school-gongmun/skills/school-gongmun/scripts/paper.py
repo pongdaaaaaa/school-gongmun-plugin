@@ -1435,16 +1435,28 @@ def _apply_layout(src, dst, deltas, line_scale=1.0, font_scale=1.0, keep_next=()
     infos, data, paras = model(src)
     h = data["Contents/header.xml"].decode("utf-8")
     body_pp = {p["pp"] for p in paras if not p["table"] and p["pp"]}
+    cell_pp = set()
     for p in paras:   # 표 칸: 양쪽·배분 정렬이 아니면 어절 줄나눔이어도 띄어쓰기가 벌어지지 않는다
         if p["table"] and p["pp"] and p["pp"] not in body_pp:
             m = re.search(r'<hh:paraPr id="%s"[ >].*?<hh:align horizontal="(\w+)"' % p["pp"], h, re.S)
             if m and m.group(1) not in ("JUSTIFY", "DISTRIBUTE", "DISTRIBUTE_SPACE"):
-                body_pp.add(p["pp"])
-    for pp in body_pp:   # 표 칸에서만 쓰는 모양은 그대로(좁은 칸에서 어절 줄나눔은 띄어쓰기를 크게 벌린다)
-        if char_break():   # 글자 단위: 양쪽 정렬에서 띄어쓰기가 벌어지지 않는다(이름과 반대로 KEEP_WORD가 글자 단위)
-            h = re.sub(r'(<hh:paraPr id="%s"[ >].*?breakNonLatinWord=")BREAK_WORD"' % pp, r'\g<1>KEEP_WORD"', h, count=1, flags=re.S)
-        else:
-            h = re.sub(r'(<hh:paraPr id="%s"[ >].*?breakNonLatinWord=")KEEP_WORD"' % pp, r'\g<1>BREAK_WORD"', h, count=1, flags=re.S)
+                cell_pp.add(p["pp"])
+    table_pp = {p["pp"] for p in paras if p["table"] and p["pp"]}
+
+    def pp_span(pp):
+        return re.search(r'<hh:paraPr id="%s"[ >].*?</hh:paraPr>' % pp, h, re.S)
+
+    def centered(pp):
+        m = pp_span(pp)
+        m = m and re.search(r'<hh:align horizontal="(\w+)"', m.group())
+        return bool(m and m.group(1) == "CENTER")
+    for pp in body_pp | cell_pp:   # 표 칸에서만 쓰는 모양은 그대로(좁은 칸에서 어절 줄나눔은 띄어쓰기를 크게 벌린다)
+        # 글자 단위는 본문만(이름과 반대로 KEEP_WORD가 글자 단위). 가운데·왼쪽 정렬 표 칸은 어절 단위로 둔다(좁은 칸에서 「가/치」처럼 꺾이지 않게).
+        # 본문의 가운데 줄(제목 등)과 표 칸이 같은 문단 모양을 나눠 쓰면 표 칸 쪽을 따른다(가운데 줄은 벌어질 띄어쓰기가 없다)
+        want = "KEEP_WORD" if char_break() and pp in body_pp and not (pp in table_pp and centered(pp)) else "BREAK_WORD"
+        m = pp_span(pp)   # 그 문단 모양 안에서만 바꾼다(밖까지 찾으면 값이 이미 맞을 때 다음 문단 모양이 바뀐다)
+        if m:
+            h = h[:m.start()] + re.sub(r'breakNonLatinWord="\w+"', f'breakNonLatinWord="{want}"', m.group(), count=1) + h[m.end():]
     if line_scale != 1.0:
         h = re.sub(r'(<hh:lineSpacing type="PERCENT" value=")(\d+)"',
                    lambda m: f'{m.group(1)}{max(100, round(int(m.group(2)) * line_scale))}"', h)
