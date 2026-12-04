@@ -50,7 +50,9 @@ def main():
         print(json.dumps({"ok": False, "reason": "pywin32 미설치 (pip install pywin32)"}, ensure_ascii=False))
         return 0
     try:
-        hwp = win32com.client.gencache.EnsureDispatch("HWPFrame.HwpObject")
+        import win32com.client.dynamic
+        # gencache를 쓰지 않는다: pywin32가 만든 gen_py 캐시가 깨지면 「CLSIDToClassMap」 오류로 한글을 못 연다(윈도우 실사용 보고)
+        hwp = win32com.client.dynamic.Dispatch("HWPFrame.HwpObject")
     except Exception as e:  # 한글 미설치
         print(json.dumps({"ok": False, "reason": f"한글 COM을 열 수 없음: {e}"}, ensure_ascii=False))
         return 0

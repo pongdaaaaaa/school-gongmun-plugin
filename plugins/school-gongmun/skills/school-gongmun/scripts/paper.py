@@ -870,6 +870,7 @@ class _HangulSession:
     def _loop(self):
         import pythoncom
         import win32com.client
+        import win32com.client.dynamic
         pythoncom.CoInitialize()
         hwp = None
         try:
@@ -881,7 +882,7 @@ class _HangulSession:
                 for _ in range(2):   # 한글이 꺼졌거나 멈췄으면 새로 켜서 한 번 더
                     try:
                         if hwp is None:
-                            hwp = self._start(lambda: win32com.client.Dispatch("HWPFrame.HwpObject"))
+                            hwp = self._start(lambda: win32com.client.dynamic.Dispatch("HWPFrame.HwpObject"))   # gen_py 캐시를 거치지 않게
                         box.pop("err", None)
                         box["ok"] = fn(hwp)
                         break
@@ -2064,9 +2065,9 @@ def enforce_locks(path, rec):
 PAGE = open(os.path.join(HERE, "paper_page.html"), encoding="utf-8").read() if os.path.exists(os.path.join(HERE, "paper_page.html")) else ""
 
 
-def build_page(state, versions=(), quiz=None):
+def build_page(state, versions=(), worries=None):
     j = lambda o: json.dumps(o, ensure_ascii=False).replace("</", "<\\/")
-    return (PAGE.replace("__STATE__", j(state)).replace("__VERS__", j(list(versions))).replace("__QUIZ__", j(quiz or {"items": []}))
+    return (PAGE.replace("__STATE__", j(state)).replace("__VERS__", j(list(versions))).replace("__WORRIES__", j(worries or {"items": []}))
             .replace("__TITLE__", html.escape(state["title"])).replace("__FOLDER__", html.escape(state["folder"]))
             .replace("__VER__", str(state["version"])))
 
@@ -2170,7 +2171,7 @@ class Session:
         return {"version": version, "view": view, "pages": pages, "approx": view["kind"] != "hangul", "hangul": hangul_available(), "rows": rows, "fixed": fixed, "locks": sorted(locks),
                 "warnings": extra_warn + warnings, "unfilled": unfilled, "nchg": sum(1 for r in rows if r["st"] == "chg"), "nsug": sum(1 for r in rows if NORM.sub("", r["text"]) in sugg),
                 "title": title[:60], "folder": os.path.basename(os.path.dirname(self.dir)) or os.path.basename(self.dir),
-                "questions": self.questions()}
+                "questions": self.questions(), "eta": eta_calibration(), "worries_done": worries_done()}
 
     def questions(self):
         """시안/질문.json: Claude가 사용자에게 물을 것 [{"id","q","suggest"}]. 검토 화면 「확인할 것」에 답 칸으로 나온다."""
@@ -2238,12 +2239,162 @@ def _versions_text(rec, upto):
     return out
 
 
-def _quiz():
-    qp = os.path.join(HERE, "quiz.json")
+# ---------------------------------------------------------------- 기다리는 동안: 개발자의 고민 상담·어림 시간
+WORRIES_URL = "https://paper.5e.ai.kr/worries.json"   # 사이트만 고쳐 고민 목록을 바꿀 수 있게(없거나 늦으면 플러그인 안의 것)
+FIRESTORE_COMMIT = ("https://firestore.googleapis.com/v1/projects/edunote-96bd7/databases/(default)/documents:commit"
+                    "?key=AIzaSyAbHRNi10RttJNoLJCuxZQHucwp5Vttn90")
+_WORRY_CACHE = {}
+
+
+def _worries_local():
     try:
-        return json.load(open(qp, encoding="utf-8"))
+        d = json.load(open(os.path.join(HERE, "worries.json"), encoding="utf-8"))
+        return d if isinstance(d, dict) and isinstance(d.get("items"), list) else {"items": []}
     except (OSError, ValueError):
-        return {"items": [], "topics": {}}
+        return {"items": []}
+
+
+def _worries_remote(timeout=3):
+    """사이트의 고민 목록(3초 안에 받아지면). 한 번 받은 것은 이 실행 동안 다시 받지 않는다."""
+    if "remote" in _WORRY_CACHE:
+        return _WORRY_CACHE["remote"]
+    got = None
+    try:
+        import urllib.request
+        with urllib.request.urlopen(urllib.request.Request(WORRIES_URL, headers={"User-Agent": "5e-gongmun"}), timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("items"), list) and d["items"]:
+            got = d
+    except Exception:  # noqa: BLE001 — 오프라인·404면 플러그인 안의 목록
+        got = None
+    _WORRY_CACHE["remote"] = got
+    return got
+
+
+def _plugin_version():
+    try:
+        return str(json.load(open(os.path.join(HERE, "..", "..", "..", ".claude-plugin", "plugin.json"), encoding="utf-8")).get("version", ""))
+    except (OSError, ValueError):
+        return ""
+
+
+def _os_tag():
+    return "win" if os.name == "nt" else ("mac" if sys.platform == "darwin" else "etc")
+
+
+def _worries_done_path():
+    return os.path.join(RHWP_HOME, "worries_done.json")
+
+
+def worries_done():
+    try:
+        d = json.load(open(_worries_done_path(), encoding="utf-8"))
+        return [str(x) for x in d] if isinstance(d, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def record_worry(body):
+    """고민 상담 답 하나: 이 PC에 「답한 고민」으로 적고(다른 문서에서도 다시 묻지 않게), 익명으로 보낸다.
+    보내는 것은 고민 id·고른 보기·적은 글·플러그인 버전·OS 종류뿐(문서 글·이름·학교는 보내지 않는다). 실패는 조용히 넘긴다."""
+    qid = str(body.get("q", ""))[:20]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", qid):
+        return False
+    a, t = str(body.get("a", "") or "")[:60], str(body.get("t", "") or "")[:500]
+    try:
+        os.makedirs(RHWP_HOME, exist_ok=True)
+        done = worries_done()
+        if qid not in done:
+            done.append(qid)
+        json.dump(done[-500:], open(_worries_done_path(), "w", encoding="utf-8"), ensure_ascii=False)
+    except OSError:
+        pass
+    if os.environ.get("GONGMUN_NO_SEND"):   # 시험할 때는 밖으로 보내지 않음
+        return True
+    try:
+        import secrets
+        import string
+        import urllib.request
+        doc = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20))
+        sv = lambda v: {"stringValue": v}
+        payload = {"writes": [{"update": {"name": f"projects/edunote-96bd7/databases/(default)/documents/paper-advice/{doc}",
+                                          "fields": {"q": sv(qid), "a": sv(a), "t": sv(t), "v": sv(_plugin_version()), "os": sv(_os_tag())}},
+                               "updateTransforms": [{"fieldPath": "at", "setToServerValue": "REQUEST_TIME"}],
+                               "currentDocument": {"exists": False}}]}
+        req = urllib.request.Request(FIRESTORE_COMMIT, data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json", "User-Agent": "5e-gongmun"}, method="POST")
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception:  # noqa: BLE001 — 네트워크·권한 거절은 무시(화면에는 고맙다는 말만)
+        pass
+    return True
+
+
+def _durations_path():
+    return os.path.join(RHWP_HOME, "durations.json")
+
+
+def _eta_base(pages, comments, groups=0, answers=0):
+    """검토 화면의 기본 어림식(초): 20 + 쪽×6 + 의견×7(묶음 의견 12) + 답×3."""
+    return 20 + pages * 6 + (comments - groups) * 7 + groups * 12 + answers * 3
+
+
+def eta_calibration():
+    """지난 「AI 수정 요청」이 실제로 걸린 시간으로 어림식을 고친다(기록 3개 이상일 때 실제/어림 비율의 중앙값)."""
+    try:
+        recs = json.load(open(_durations_path(), encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ratios = sorted(r["sec"] / max(1, _eta_base(r.get("pages", 1), r.get("comments", 0), r.get("groups", 0), r.get("answers", 0)))
+                    for r in recs if isinstance(r, dict) and r.get("sec"))
+    if len(ratios) < 3:
+        return None
+    k = ratios[len(ratios) // 2] if len(ratios) % 2 else (ratios[len(ratios) // 2 - 1] + ratios[len(ratios) // 2]) / 2
+    k = max(0.3, min(6.0, k))
+    return {"base": round(20 * k, 1), "per_page": round(6 * k, 1), "per_comment": round(7 * k, 1), "per_group": round(12 * k, 1),
+            "per_answer": round(3 * k, 1), "n": len(ratios)}
+
+
+def note_sent(rec_dir, body, pages):
+    """의견을 보낸 때를 적어 둔다 → 다음 serve가 새 판을 다 그렸을 때 걸린 시간을 계산한다."""
+    if body.get("action") != "feedback":
+        return
+    cs = [c for c in body.get("comments", []) or [] if isinstance(c, dict)]
+    try:
+        json.dump({"at": time.time(), "pages": pages, "comments": len(cs), "groups": sum(1 for c in cs if len(c.get("pids") or []) > 1),
+                   "answers": len(body.get("answers", []) or [])}, open(os.path.join(rec_dir, "sent_at.json"), "w", encoding="utf-8"))
+    except OSError:
+        pass
+
+
+def take_sent(rec_dir):
+    """지난번 보낸 기록이 있으면 걸린 초를 durations.json(최근 30개)에 더하고 sent_at.json을 지운다(이 프로그램이 만든 임시 파일)."""
+    sp = os.path.join(rec_dir, "sent_at.json")
+    if not os.path.exists(sp):
+        return None
+    try:
+        d = json.load(open(sp, encoding="utf-8"))
+        sec = time.time() - float(d["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        sec, d = None, {}
+    try:
+        os.remove(sp)
+    except OSError:
+        pass
+    if sec is None or not (5 <= sec <= 1800):   # 오래 걸린 것(사용자가 멈췄다 다시 한 경우 등)은 빼 둔다
+        return None
+    try:
+        os.makedirs(RHWP_HOME, exist_ok=True)
+        try:
+            recs = json.load(open(_durations_path(), encoding="utf-8"))
+            recs = recs if isinstance(recs, list) else []
+        except (OSError, ValueError):
+            recs = []
+        recs.append({"sec": round(sec, 1), "pages": d.get("pages", 1), "comments": d.get("comments", 0), "groups": d.get("groups", 0),
+                     "answers": d.get("answers", 0)})
+        json.dump(recs[-30:], open(_durations_path(), "w", encoding="utf-8"), ensure_ascii=False)
+    except OSError:
+        pass
+    return sec
 
 
 WAIT_PAGE = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>그리는 중</title>
@@ -2284,9 +2435,17 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 return self._send(200, json.dumps({"v": ver, "ready": flags["ready"], "done": False}))
             if p in ("/", "/index.html"):
                 return self._send(200, page_box["html"], "text/html")
+            if p == "/worries":   # 고민 목록: 사이트 것(3초 안) 아니면 플러그인 안의 것
+                return self._send(200, json.dumps(_worries_remote() or _worries_local(), ensure_ascii=False))
             self._send(404, "{}")
 
         def do_POST(self):
+            if self.path == "/worry":   # 고민 상담 답(새 판을 그리는 중에도 받는다)
+                try:
+                    ok = record_worry(self._json())
+                except Exception:  # noqa: BLE001
+                    ok = False
+                return self._send(200 if ok else 400, json.dumps({"ok": ok}))
             if not flags["ready"]:
                 return self._send(503, '{"ok":false,"reason":"아직 그리는 중입니다"}')
             try:
@@ -2301,7 +2460,7 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                     return self._send(200, '{"ok":true}')
                 s2 = ses.state(ver, changed, lock_warn)
                 latest["st"] = s2
-                page_box["html"] = build_page(s2, vt, qz)   # 새로 고쳐도 고친 글이 보이게
+                page_box["html"] = build_page(s2, vt, wz)   # 새로 고쳐도 고친 글이 보이게
                 return self._send(200, json.dumps({"ok": True, "state": s2}, ensure_ascii=False))
             if self.path == "/exact":   # 「한글로 정확히 보기」: 이때만 한글을 켠다
                 s2 = ses.state(ver, changed, lock_warn, exact=True)
@@ -2315,6 +2474,7 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 latest["st"] = s2
                 return self._send(200, json.dumps({"ok": True, "state": {"warnings": s2["warnings"]}}, ensure_ascii=False))
             if self.path == "/feedback":
+                note_sent(ses.rec, body, (latest.get("st") or {}).get("pages", 1))
                 got.update(body)
                 self._send(200, '{"ok":true}')
                 done.set()
@@ -2346,9 +2506,13 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
     shutil.copyfile(ses.path, os.path.join(ses.rec, f"v{ver}.hwpx"))
     st = ses.state(ver, changed, lock_warn)
     latest["st"] = st
-    vt, qz = _versions_text(ses.rec, ver - 1), _quiz()
-    page_box["html"] = build_page(st, vt, qz)
+    vt, wz = _versions_text(ses.rec, ver - 1), _worries_local()
+    page_box["html"] = build_page(st, vt, wz)
     flags["ready"] = True
+    took = take_sent(ses.rec)   # 지난번 「AI 수정 요청」부터 이 판이 화면에 뜰 때까지 걸린 시간(다음 어림에 씀)
+    if took and eta_calibration() != st.get("eta"):
+        st["eta"] = eta_calibration()
+        page_box["html"] = build_page(st, vt, wz)
 
     # 3) 이미 열린 검토 화면이 있으면(지난 판에서 기다리던 화면이 /ver를 묻는다) 새 창을 열지 않는다
     if open_browser:
@@ -2380,14 +2544,24 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
     ses.save_locks(locks)
     if "fixed" in got:
         json.dump(got["fixed"], open(ses.fixed_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    for c in got["comments"]:   # 작업기록에서 「어느 문장의 의견인지」 보이게
+    for c in got["comments"]:   # 작업기록에서 「어느 문장의 의견인지」 보이게(묶음이면 범위 이름도)
         c["para"] = (by.get(c.get("pid")) or {}).get("text", "")[:80]
+        if isinstance(c.get("pids"), list) and len(c["pids"]) > 1:
+            c["pids"] = [str(x) for x in c["pids"]]
+            c["range"] = str(c.get("range") or "")[:80]
+            c["para"] = (c["range"] + " · " if c["range"] else "") + c["para"]
+        else:
+            c.pop("pids", None)
+            c.pop("range", None)
     json.dump(got, open(os.path.join(ses.dir, f"피드백_v{ver}.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     confirm = got.get("action") == "confirm"
     result.update({
         "event": "confirm" if confirm else "feedback",
-        "comments": [{"pid": c["pid"], "no": rowno.get(c["pid"], {}).get("no"), "page": rowno.get(c["pid"], {}).get("page"),
-                      "para": (by.get(c["pid"]) or {}).get("text", "")[:60], "text": c["text"]} for c in got.get("comments", [])],
+        "comments": [dict({"pid": c["pid"], "no": rowno.get(c["pid"], {}).get("no"), "page": rowno.get(c["pid"], {}).get("page"),
+                           "para": (by.get(c["pid"]) or {}).get("text", "")[:60], "text": c["text"]},
+                          **({"pids": c["pids"], "range": c.get("range", ""), "paras_count": len(c["pids"]),
+                              "nos": [rowno.get(x, {}).get("no") for x in c["pids"]]} if c.get("pids") else {}))
+                     for c in got.get("comments", [])],
         "overall": got.get("overall", ""), "locked": locks, "fixed": got.get("fixed", ses.fixed()),
         "answers": [a for a in got.get("answers", []) or [] if isinstance(a, dict) and str(a.get("a", "")).strip()],
         "note": ("확정: SKILL D 순서대로 `paper.py finalize <작업본> <작업 폴더/제목_1.0.hwpx>` → verify → 곧바로 `paper.py finish <작업본> <최종.hwpx>`(검토 화면이 기다리고 있음)."
@@ -2620,6 +2794,14 @@ def cmd_finish(path, final, keep=False, wait_s=12):
             pass
 
         def do_GET(self):
+            if self.path.split("?")[0] == "/worries":
+                b = json.dumps(_worries_local(), ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
             if self.path.split("?")[0] == "/ver":
                 b = json.dumps(info, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
@@ -2636,6 +2818,11 @@ def cmd_finish(path, final, keep=False, wait_s=12):
         def do_POST(self):
             if self.path == "/reveal":
                 reveal(final)
+            if self.path == "/worry":
+                try:
+                    record_worry(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8")))
+                except Exception:  # noqa: BLE001
+                    pass
             self.send_response(200)
             self.end_headers()
 
@@ -2801,5 +2988,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001  인자가 빠지거나 명세가 틀려도 추적 글 대신 JSON으로 알린다
-        print(json.dumps({"ok": False, "reason": f"{type(e).__name__}: {e}", "hint": "python paper.py <명령> --help 로 사용법을 확인하세요"}, ensure_ascii=False))
+        hint = "python paper.py <명령> --help 로 사용법을 확인하세요"
+        if isinstance(e, json.JSONDecodeError):   # 윈도우 PowerShell은 명령줄 JSON의 따옴표를 떼어 버린다
+            hint = "JSON을 명령줄에 직접 쓰지 말고 파일로 저장해 `@파일.json`으로 넘기세요(윈도우 PowerShell은 따옴표를 떼어 버립니다)."
+        print(json.dumps({"ok": False, "reason": f"{type(e).__name__}: {e}", "hint": hint}, ensure_ascii=False))
         sys.exit(1)
