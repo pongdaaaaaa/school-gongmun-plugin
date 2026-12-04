@@ -870,6 +870,7 @@ class _HangulSession:
     def _loop(self):
         import pythoncom
         import win32com.client
+        import win32com.client.dynamic
         pythoncom.CoInitialize()
         hwp = None
         try:
@@ -881,7 +882,7 @@ class _HangulSession:
                 for _ in range(2):   # 한글이 꺼졌거나 멈췄으면 새로 켜서 한 번 더
                     try:
                         if hwp is None:
-                            hwp = self._start(lambda: win32com.client.Dispatch("HWPFrame.HwpObject"))
+                            hwp = self._start(lambda: win32com.client.dynamic.Dispatch("HWPFrame.HwpObject"))   # gen_py 캐시를 거치지 않게
                         box.pop("err", None)
                         box["ok"] = fn(hwp)
                         break
@@ -2801,5 +2802,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001  인자가 빠지거나 명세가 틀려도 추적 글 대신 JSON으로 알린다
-        print(json.dumps({"ok": False, "reason": f"{type(e).__name__}: {e}", "hint": "python paper.py <명령> --help 로 사용법을 확인하세요"}, ensure_ascii=False))
+        hint = "python paper.py <명령> --help 로 사용법을 확인하세요"
+        if isinstance(e, json.JSONDecodeError):   # 윈도우 PowerShell은 명령줄 JSON의 따옴표를 떼어 버린다
+            hint = "JSON을 명령줄에 직접 쓰지 말고 파일로 저장해 `@파일.json`으로 넘기세요(윈도우 PowerShell은 따옴표를 떼어 버립니다)."
+        print(json.dumps({"ok": False, "reason": f"{type(e).__name__}: {e}", "hint": hint}, ensure_ascii=False))
         sys.exit(1)

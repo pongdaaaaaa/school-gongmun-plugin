@@ -116,7 +116,12 @@ def check_hangul_render():
     shutil.copyfile(os.path.join(SKILL, "templates", "계획안.hwpx"), src)
     d = run_json([os.path.join(HERE, "hwp_check.py"), src], timeout=240)
     ok = bool(d.get("ok")) and (d.get("pages") or 0) >= 1
-    return item("한글 자동화(실제 그리기)", ok, f"기본 양식 {d.get('pages')}쪽을 PDF로 그림" if ok else str(d.get("reason", d))[:200],
+    why = str(d.get("reason", d))
+    if not ok and ("CLSIDToClassMap" in why or "gen_py" in why):
+        return item("한글 자동화(실제 그리기)", False, why[:200],
+                    "pywin32가 만든 캐시(gen_py)가 깨졌습니다. 한글 문제가 아닙니다. "
+                    "%LOCALAPPDATA%\\Temp\\gen_py 폴더를 휴지통에 넣고 다시 해 보세요(캐시라서 지워도 안전하고, 필요하면 다시 만들어집니다).")
+    return item("한글 자동화(실제 그리기)", ok, f"기본 양식 {d.get('pages')}쪽을 PDF로 그림" if ok else why[:200],
                 "한글을 모두 닫고 다시 해 보세요. 그래도 안 되면 한글을 한 번 직접 열어 첫 실행 안내(보안·업데이트 창)를 닫은 뒤 다시 합니다. "
                 "보안 설정을 낮추지는 마세요.")
 
