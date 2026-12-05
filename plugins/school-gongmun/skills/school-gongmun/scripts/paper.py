@@ -1363,12 +1363,39 @@ BODY_MIN = 1150       # 글자 비율을 줄여도 본문은 11.5pt 아래로 �
 # 한글 HWPX 실측: breakNonLatinWord="BREAK_WORD"가 '어절' 단위(낱말을 자르지 않음),
 # "KEEP_WORD"가 '글자' 단위다(이름과 반대). 그래서 어절 줄나눔은 BREAK_WORD로 맞춘다.
 WORD_BREAK = 'breakNonLatinWord="BREAK_WORD"'
-BREAK_MODE = {"char": os.environ.get("GONGMUN_BREAK", "").strip().lower() in ("글자", "char")}
+BREAK_MODE = {"char": None}   # 명령줄 --break가 있으면 True/False, 없으면 None(문서에 저장된 값을 씀)
 
 
-def char_break():
-    """본문 줄 나눔을 글자 단위로 둘지(fit·finalize의 --break 글자, 환경 변수 GONGMUN_BREAK=글자)."""
-    return BREAK_MODE["char"]
+def _settings_path(path):
+    return os.path.join(os.path.dirname(os.path.abspath(path)), ".기록", "설정.json")
+
+
+def save_break_mode(path, char):
+    """--break 글자/어절을 그 작업본의 설정으로 남긴다. 다음 fit·finalize·serve가 옵션 없이도 같은 값을 쓴다
+    (예전에는 명령마다 붙여야 해서, 확정 때 한 번 빠뜨리면 어절 단위로 돌아갔다)."""
+    sp = _settings_path(path)
+    if not os.path.isdir(os.path.dirname(sp)):
+        return
+    try:
+        cur = json.load(open(sp, encoding="utf-8")) if os.path.exists(sp) else {}
+    except (OSError, ValueError):
+        cur = {}
+    cur["줄 나눔"] = "글자" if char else "어절"
+    json.dump(cur, open(sp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
+def char_break(path=None):
+    """본문 줄 나눔을 글자 단위로 둘지. 순서: 명령줄 --break > 작업본 설정(.기록/설정.json) > 환경 변수 GONGMUN_BREAK=글자."""
+    if BREAK_MODE["char"] is not None:
+        return BREAK_MODE["char"]
+    if path:
+        try:
+            v = json.load(open(_settings_path(path), encoding="utf-8")).get("줄 나눔")
+            if v:
+                return v == "글자"
+        except (OSError, ValueError):
+            pass
+    return os.environ.get("GONGMUN_BREAK", "").strip().lower() in ("글자", "char")
 
 
 def _base_path(path):
@@ -1465,7 +1492,7 @@ def _apply_layout(src, dst, deltas, line_scale=1.0, font_scale=1.0, keep_next=()
     for pp in body_pp | cell_pp:   # 표 칸에서만 쓰는 모양은 그대로(좁은 칸에서 어절 줄나눔은 띄어쓰기를 크게 벌린다)
         # 글자 단위는 본문만(이름과 반대로 KEEP_WORD가 글자 단위). 가운데·왼쪽 정렬 표 칸은 어절 단위로 둔다(좁은 칸에서 「가/치」처럼 꺾이지 않게).
         # 본문의 가운데 줄(제목 등)과 표 칸이 같은 문단 모양을 나눠 쓰면 표 칸 쪽을 따른다(가운데 줄은 벌어질 띄어쓰기가 없다)
-        want = "KEEP_WORD" if char_break() and pp in body_pp and not (pp in table_pp and centered(pp)) else "BREAK_WORD"
+        want = "KEEP_WORD" if char_break(src) and pp in body_pp and not (pp in table_pp and centered(pp)) else "BREAK_WORD"
         m = pp_span(pp)   # 그 문단 모양 안에서만 바꾼다(밖까지 찾으면 값이 이미 맞을 때 다음 문단 모양이 바뀐다)
         if m:
             h = h[:m.start()] + re.sub(r'breakNonLatinWord="\w+"', f'breakNonLatinWord="{want}"', m.group(), count=1) + h[m.end():]
@@ -1851,7 +1878,7 @@ def _cmd_fit(path, target_pages=None, shrink=False, report_only=False):
     return {"ok": True, "pages": pages, "target_pages": target_pages,
             "tightened": [{"pid": k, "pct": v, "text": text[k].strip()[:30]} for k, v in deltas.items()],
             "suggest_shorten": [{"pid": k, "text": text[k].strip()[:40]} for k in gave_up],
-            "line_scale": scale, "font_scale": fscale, "word_break": "글자" if char_break() else "어절",
+            "line_scale": scale, "font_scale": fscale, "word_break": "글자" if char_break(path) else "어절",
             "word_splits": splits, "orphan_headings": orphans, "kept_with_next": sorted(keep_next), "page_breaks": breaks,
             "underfill": under,
             "split_tables": floated,
@@ -2188,7 +2215,7 @@ class Session:
             sp, orph = analyze(view["pages"], paras, para_looks(data_, paras))
             if view["kind"] == "rhwp":
                 sp = []   # rhwp 줄 나눔은 한글과 조금 달라 낱말 잘림 경고는 한글 조판에서만
-            if sp and not char_break():
+            if sp and not char_break(self.path):
                 warnings.append(f"줄 끝에서 낱말이 잘린 곳 {len(sp)}곳(확정 때 fit이 어절 단위로 고칩니다): " + ", ".join(x["at"] for x in sp[:3]))
             for o in orph:
                 warnings.append(f"{o['page']}쪽 끝에 제목만 남음: 「{o['text']}」(확정 때 fit이 다음 쪽으로 붙입니다)")
@@ -3111,6 +3138,10 @@ def cmd_indent(path, pids=None, bullet_only=False, label_max=5):
     if not hangul_available():
         return {"ok": False, "reason": "내어쓰기 맞추기는 한글이 있어야 합니다(커서 위치를 한글이 잰다).",
                 "hint": "한글이 없는 PC에서는 건너뛰고, 사용자에게 한글에서 그 줄의 내용 앞에 커서를 두고 Shift+Tab을 누르라고 알립니다."}
+    if os.path.exists(_base_path(path)):
+        # 지난 fit이 바꾼 줄간격·자간을 먼저 되돌린다. 한글이 다시 저장하면 모양 번호가 바뀌어 fit 기준을 버려야 하는데,
+        # 되돌리지 않고 버리면 다음 fit이 이미 줄어든 자간 위에 또 줄인다(최대 -10%가 두 번).
+        _restore_base(path)
     _, _, paras = model(path)
     tg = indent_targets(paras, set(pids or []), bullet_only, label_max)
     if not tg:
@@ -3534,6 +3565,8 @@ def main():
         return 0
     if "--break" in a and a.index("--break") + 1 < len(a):
         BREAK_MODE["char"] = a[a.index("--break") + 1].strip().lower() in ("글자", "char")
+        if path and os.path.exists(path):
+            save_break_mode(path, BREAK_MODE["char"])
     if cmd == "ready":
         res = cmd_ready(path or os.getcwd())
         print(json.dumps(res, ensure_ascii=False), flush=True)
