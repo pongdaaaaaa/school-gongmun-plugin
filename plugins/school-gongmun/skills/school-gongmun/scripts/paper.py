@@ -63,13 +63,35 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         결과: {"ok", "missing_fixed", "leftover_values", "leftover_lines", "format", "weekday", "note"}
     python paper.py fit <작업본.hwpx> [--pages N] [--shrink] [--report]
         자동 줄 다듬기(한글 필요). 여러 번 돌려도 이전 fit이 바꾼 것을 되돌린 뒤 다시 맞춘다(겹쳐 줄지 않음).
-          1) 줄 나눔을 어절 단위로(낱말이 줄 끝에서 잘리지 않게)
+          1) 줄 나눔을 어절 단위로(낱말이 줄 끝에서 잘리지 않게). --break 글자 면 글자 단위로 둔다
           2) 마지막 줄에 한두 낱말만 남은 문단은 그 문단만 자간을 줄여(최대 -10%) 한 줄을 당김
           3) 쪽 끝에 홀로 남은 제목은 '다음 문단과 함께'를 켜서 다음 쪽 내용과 붙임
           4) --pages N: 넘치면 줄간격·문단 간격을 같은 비율로(최대 약 18%) 줄이고,
              모자라면 같은 비율로 늘려(최대 15%) 보고, 그래도 모자라면 "underfill"로 알린다(빈 쪽으로 채우지 않음)
           5) --shrink: 그래도 넘치면 글자 크기를 같은 비율로(본문 11.5pt까지). 사용자가 허락했을 때만.
           --report: 아무것도 바꾸지 않고 낱말 잘림·홀로 남은 제목·짧은 끝줄·쪽수만 알려 준다("원본 모양 그대로" 요청일 때).
+          --break 글자: 1)을 하지 않고 본문 줄 나눔을 글자 단위로 둔다(양쪽 정렬에서 띄어쓰기가 벌어지지 않는다.
+             교육청·기관 계획서처럼 글자 단위로 조판하는 문서). finalize에도 같은 옵션. 환경 변수 GONGMUN_BREAK=글자 도 같다.
+    python paper.py indent <작업본.hwpx> [pid …] [--bullet-only] [--label-max N]
+        내어쓰기 맞추기(한글 필요): 한글에서 문단마다 내용이 시작하는 자리에 커서를 두고 Shift+Tab(내어쓰기)을 실행한다.
+        둘째 줄부터가 첫 줄의 내용 시작 위치에 정확히 맞는다(글꼴·장평·양쪽 정렬이 반영된 한글의 실제 위치).
+          - 「◦항 목: 내용」처럼 짧은 항목 이름(공백 빼고 N자 이하, 기본 5)과 쌍점이 있으면 쌍점 뒤에 맞춘다(이름이 길면 둘째 줄이 너무 깊이 들어가 기호 뒤에 맞춘다).
+          - 그 밖의 기호 줄(❍ ◦ □ ○ - · ※, 1. 가. 1) 가) (1) (가) ① 등)은 기호 뒤에 맞춘다.
+          - --bullet-only: 항목 이름이 있어도 늘 기호 뒤에 맞춘다. pid를 주면 그 문단만.
+        표 칸·제목 상자 안 문단은 건드리지 않는다. 글을 다 고친 뒤 확정 직전에 한 번 돌린다(finalize --indent가 같은 일을 한다).
+        결과: {"ok", "aligned", "label", "bullet", "missed"}
+    python paper.py bullets <작업본.hwpx> [--map "❍=□,◦=○"] [--lead "□=0,○=2,-=4,·=6,※=4"] [--space]
+        줄 머리 기호 보기·바꾸기. --map 없이 부르면 본문 줄 머리 기호를 들여쓰기(앞 공백 수)별로 세어 보여 준다
+        (위계가 다른데 모양이 같은 기호, 같은 위계인데 다른 기호를 찾을 때). --map을 주면 줄 머리의 그 기호만 바꾼다
+        (문장 속 같은 글자는 그대로). 기호를 바꾼 뒤에는 indent를 다시 돌린다(기호 너비가 달라진다).
+        --lead: 기호마다 줄 시작 칸(앞 공백 수)을 맞춘다. 위계가 하나 내려갈 때마다 2칸(한글 1자)이 기준이다
+        (□=0, ○=2, -=4, ·=6). 양식 줄에 박힌 앞 공백(「 ❍ 」 1칸, 「    ◦」 4칸)을 그대로 쓰면 아래 위계가 너무 들어간다.
+        --space: 기호와 글 사이를 한 칸으로 맞춘다(「○글」 → 「○ 글」, 여러 칸도 한 칸으로).
+        결과: {"ok", "levels": [{"indent", "bullet", "count", "sample"}], "changed"}
+    python paper.py table-pad <작업본.hwpx> [--lr 510] [--tb 283]
+        표 칸 안쪽 여백을 넓힌다(HWPUNIT, 기본 좌우 1.8mm·상하 1.0mm). 글이 칸 선에 붙어 보일 때.
+        글이 40자 이하인 작은 표(제목·장·절 상자, 한 줄 띠)는 양식 디자인이라 건드리지 않는다(▶·▼가 든 흐름도·체계도는 넣는다).
+        이미 더 넓은 여백은 줄이지 않는다. 결과: {"ok", "tables", "cells", "skipped"}
         결과: {"pages", "tightened", "suggest_shorten", "word_splits", "orphan_headings", "line_scale", "font_scale", "note"}
     python paper.py serve <작업본.hwpx> [--no-open] [--timeout 분]
         검토 화면을 띄우고 기다린다. **Claude Code에서는 백그라운드로 실행**한다.
@@ -1341,6 +1363,12 @@ BODY_MIN = 1150       # 글자 비율을 줄여도 본문은 11.5pt 아래로 �
 # 한글 HWPX 실측: breakNonLatinWord="BREAK_WORD"가 '어절' 단위(낱말을 자르지 않음),
 # "KEEP_WORD"가 '글자' 단위다(이름과 반대). 그래서 어절 줄나눔은 BREAK_WORD로 맞춘다.
 WORD_BREAK = 'breakNonLatinWord="BREAK_WORD"'
+BREAK_MODE = {"char": os.environ.get("GONGMUN_BREAK", "").strip().lower() in ("글자", "char")}
+
+
+def char_break():
+    """본문 줄 나눔을 글자 단위로 둘지(fit·finalize의 --break 글자, 환경 변수 GONGMUN_BREAK=글자)."""
+    return BREAK_MODE["char"]
 
 
 def _base_path(path):
@@ -1419,13 +1447,28 @@ def _apply_layout(src, dst, deltas, line_scale=1.0, font_scale=1.0, keep_next=()
     infos, data, paras = model(src)
     h = data["Contents/header.xml"].decode("utf-8")
     body_pp = {p["pp"] for p in paras if not p["table"] and p["pp"]}
+    cell_pp = set()
     for p in paras:   # 표 칸: 양쪽·배분 정렬이 아니면 어절 줄나눔이어도 띄어쓰기가 벌어지지 않는다
         if p["table"] and p["pp"] and p["pp"] not in body_pp:
             m = re.search(r'<hh:paraPr id="%s"[ >].*?<hh:align horizontal="(\w+)"' % p["pp"], h, re.S)
             if m and m.group(1) not in ("JUSTIFY", "DISTRIBUTE", "DISTRIBUTE_SPACE"):
-                body_pp.add(p["pp"])
-    for pp in body_pp:   # 표 칸에서만 쓰는 모양은 그대로(좁은 칸에서 어절 줄나눔은 띄어쓰기를 크게 벌린다)
-        h = re.sub(r'(<hh:paraPr id="%s"[ >].*?breakNonLatinWord=")KEEP_WORD"' % pp, r'\g<1>BREAK_WORD"', h, count=1, flags=re.S)
+                cell_pp.add(p["pp"])
+    table_pp = {p["pp"] for p in paras if p["table"] and p["pp"]}
+
+    def pp_span(pp):
+        return re.search(r'<hh:paraPr id="%s"[ >].*?</hh:paraPr>' % pp, h, re.S)
+
+    def centered(pp):
+        m = pp_span(pp)
+        m = m and re.search(r'<hh:align horizontal="(\w+)"', m.group())
+        return bool(m and m.group(1) == "CENTER")
+    for pp in body_pp | cell_pp:   # 표 칸에서만 쓰는 모양은 그대로(좁은 칸에서 어절 줄나눔은 띄어쓰기를 크게 벌린다)
+        # 글자 단위는 본문만(이름과 반대로 KEEP_WORD가 글자 단위). 가운데·왼쪽 정렬 표 칸은 어절 단위로 둔다(좁은 칸에서 「가/치」처럼 꺾이지 않게).
+        # 본문의 가운데 줄(제목 등)과 표 칸이 같은 문단 모양을 나눠 쓰면 표 칸 쪽을 따른다(가운데 줄은 벌어질 띄어쓰기가 없다)
+        want = "KEEP_WORD" if char_break() and pp in body_pp and not (pp in table_pp and centered(pp)) else "BREAK_WORD"
+        m = pp_span(pp)   # 그 문단 모양 안에서만 바꾼다(밖까지 찾으면 값이 이미 맞을 때 다음 문단 모양이 바뀐다)
+        if m:
+            h = h[:m.start()] + re.sub(r'breakNonLatinWord="\w+"', f'breakNonLatinWord="{want}"', m.group(), count=1) + h[m.end():]
     if line_scale != 1.0:
         h = re.sub(r'(<hh:lineSpacing type="PERCENT" value=")(\d+)"',
                    lambda m: f'{m.group(1)}{max(100, round(int(m.group(2)) * line_scale))}"', h)
@@ -1808,7 +1851,7 @@ def _cmd_fit(path, target_pages=None, shrink=False, report_only=False):
     return {"ok": True, "pages": pages, "target_pages": target_pages,
             "tightened": [{"pid": k, "pct": v, "text": text[k].strip()[:30]} for k, v in deltas.items()],
             "suggest_shorten": [{"pid": k, "text": text[k].strip()[:40]} for k in gave_up],
-            "line_scale": scale, "font_scale": fscale, "word_break": "어절",
+            "line_scale": scale, "font_scale": fscale, "word_break": "글자" if char_break() else "어절",
             "word_splits": splits, "orphan_headings": orphans, "kept_with_next": sorted(keep_next), "page_breaks": breaks,
             "underfill": under,
             "split_tables": floated,
@@ -2145,7 +2188,7 @@ class Session:
             sp, orph = analyze(view["pages"], paras, para_looks(data_, paras))
             if view["kind"] == "rhwp":
                 sp = []   # rhwp 줄 나눔은 한글과 조금 달라 낱말 잘림 경고는 한글 조판에서만
-            if sp:
+            if sp and not char_break():
                 warnings.append(f"줄 끝에서 낱말이 잘린 곳 {len(sp)}곳(확정 때 fit이 어절 단위로 고칩니다): " + ", ".join(x["at"] for x in sp[:3]))
             for o in orph:
                 warnings.append(f"{o['page']}쪽 끝에 제목만 남음: 「{o['text']}」(확정 때 fit이 다음 쪽으로 붙입니다)")
@@ -3035,6 +3078,187 @@ def cmd_ready(work):
     return out
 
 
+# ================================================================ 줄 머리 기호·내어쓰기
+BULLET_CHARS = "❍○◦●□■▢◆◇▷▶▸•·ㆍ∙‧※＊*\\-–—"
+_NUM_MARK = r"(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.?|\d{1,2}[.)]|[가나다라마바사아자차카타파하][.)]|\(\d{1,2}\)|\([가나다라마바사아자차카타파하]\)|[①-⑳]|[㉮-㉻])"
+# 기호 바로 뒤에 같은 글자가 오면 기호가 아니다(「○○중학교」「--」 같은 빈칸·줄)
+_MARK_RE = re.compile(r"^(\s*)([%s]|%s)(?!\2)(\s*)(?=\S)" % (BULLET_CHARS, _NUM_MARK))
+_LABEL_REST = re.compile(r"([^:：]{1,24}?)([:：]\s+)(?=\S)")
+
+
+def indent_targets(paras, pids=None, bullet_only=False, label_max=5):
+    """내어쓰기를 맞출 문단과 커서 자리. [(pid, 글, 커서 자리(글자 수), "label"|"bullet")] — 문서 순서."""
+    out = []
+    for p in paras:
+        if p["table"] or p["outer"] != p["pid"] or (pids and p["pid"] not in pids):
+            continue
+        t = p["text"]
+        m = _MARK_RE.match(t)
+        if not m or m.end() >= len(t):
+            continue
+        lm = None if bullet_only else _LABEL_REST.match(t, m.end())
+        if lm and len(re.sub(r"\s", "", lm.group(1))) <= label_max:
+            out.append((p["pid"], t, lm.end(), "label"))
+        else:
+            out.append((p["pid"], t, m.end(), "bullet"))
+    return out
+
+
+def cmd_indent(path, pids=None, bullet_only=False, label_max=5):
+    """한글에서 문단마다 내용 시작 자리에 커서를 두고 Shift+Tab(ParagraphShapeIndentAtCaret)을 실행한다.
+    양식에 박힌 고정 내어쓰기 값과 달리, 그 문단의 글꼴·장평·양쪽 정렬이 반영된 실제 위치에 둘째 줄이 맞는다."""
+    path = os.path.abspath(path)
+    if not hangul_available():
+        return {"ok": False, "reason": "내어쓰기 맞추기는 한글이 있어야 합니다(커서 위치를 한글이 잰다).",
+                "hint": "한글이 없는 PC에서는 건너뛰고, 사용자에게 한글에서 그 줄의 내용 앞에 커서를 두고 Shift+Tab을 누르라고 알립니다."}
+    _, _, paras = model(path)
+    tg = indent_targets(paras, set(pids or []), bullet_only, label_max)
+    if not tg:
+        return {"ok": True, "aligned": 0, "label": 0, "bullet": 0, "missed": [], "note": "맞출 기호 줄이 없습니다."}
+
+    def job(hwp):
+        if not hwp.Open(path, "HWPX", "forceopen:true"):
+            raise RuntimeError("한글이 작업본을 열지 못함")
+        done, missed = [], []
+        try:
+            hwp.MovePos(2, 0, 0)   # 문서 처음. 대상은 문서 순서라 앞으로만 찾는다(같은 글이 여러 번 나와도 차례대로 잡힌다)
+            for pid, t, k, kind in tg:
+                lead = len(t) - len(t.lstrip())
+                key = t[lead:lead + 24]
+                ps = hwp.HParameterSet.HFindReplace
+                hwp.HAction.GetDefault("RepeatFind", ps.HSet)
+                ps.FindString = key
+                ps.Direction = hwp.FindDir("Forward")
+                ps.IgnoreMessage = 1
+                ps.FindType = 1
+                if not hwp.HAction.Execute("RepeatFind", ps.HSet):
+                    missed.append({"pid": pid, "text": t.strip()[:30]})
+                    continue
+                lst, para, _pos = hwp.GetPos()
+                hwp.HAction.Run("Cancel")
+                hwp.SetPos(lst, para, k)
+                hwp.HAction.Run("ParagraphShapeIndentAtCaret")
+                hwp.SetPos(lst, para, len(t))   # 문단 끝으로: 다음 찾기는 그 뒤부터
+                done.append(kind)
+            hwp.SaveAs(path + ".indent", "HWPX", "")
+        finally:
+            hwp.Clear(1)
+        return done, missed
+
+    done, missed = HANGUL.run(job)
+    os.replace(path + ".indent", path)
+    bp = _base_path(path)   # 한글이 다시 저장하면 문단·글자 모양 번호가 바뀐다: 옛 fit 기준은 버린다
+    if os.path.exists(bp):
+        os.remove(bp)
+    res = {"ok": True, "aligned": len(done), "label": done.count("label"), "bullet": done.count("bullet"), "missed": missed}
+    if missed:
+        res["note"] = "못 찾은 문단은 한글에서 그 줄의 내용 앞에 커서를 두고 Shift+Tab을 눌러 맞춥니다."
+    return res
+
+
+def _strip_lead(path, pids):
+    """set_texts는 새 글이 공백 없이 시작하면 원래 앞 공백을 남긴다. 줄 시작을 0칸으로 할 문단은 그 앞 공백을 직접 뺀다."""
+    infos, data, paras = model(path)
+    n = 0
+    for sec in hx.sections(data):
+        t, out, pos = data[sec].decode("utf-8"), [], 0
+        for p in sorted((q for q in paras if q["sec"] == sec and q["pid"] in pids), key=lambda q: q["start"]):
+            seg = t[p["start"]:p["end"]]
+            seg2 = re.sub(r"<hp:t>\s+</hp:t>", "<hp:t></hp:t>", seg)          # 공백만 든 앞 조각
+            seg2 = re.sub(r"(<hp:t>)\s+(?=\S)", r"\1", seg2, count=1)          # 첫 글 조각의 앞 공백
+            n += seg2 != seg
+            out += [t[pos:p["start"]], seg2]
+            pos = p["end"]
+        out.append(t[pos:])
+        data[sec] = "".join(out).encode("utf-8")
+    hx.save(path, infos, data)
+    return n
+
+
+def cmd_bullets(path, mapping=None, lead=None, space=False):
+    """본문 줄 머리 기호를 들여쓰기(앞 공백 수)별로 세고, mapping({"❍": "□"})이 있으면 줄 머리의 그 기호만 바꾼다.
+    lead({"□": 0, "○": 2})는 기호마다 줄 시작 칸을, space는 기호와 글 사이 한 칸을 맞춘다."""
+    _, _, paras = model(path)
+    rows, changes, zero = {}, {}, set()
+    for p in paras:
+        if p["table"] or p["outer"] != p["pid"]:
+            continue
+        m = _MARK_RE.match(p["text"])
+        if not m:
+            continue
+        ws, mark, gap, text = m.group(1), m.group(2), m.group(3), p["text"]
+        if mapping and mark in mapping:
+            mark = mapping[mark]
+        if lead and mark in lead:
+            ws = " " * lead[mark]
+        if space:
+            gap = " "
+        new = ws + mark + gap + text[m.end():]
+        if new != text:
+            text = changes[p["pid"]] = new
+            if not ws and m.group(1):
+                zero.add(p["pid"])
+        key = (len(ws), mark if len(mark) == 1 and mark in BULLET_CHARS.replace("\\", "") else re.sub(r"[0-9가-하ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+", "n", mark))
+        r = rows.setdefault(key, {"indent": key[0], "bullet": key[1], "count": 0, "sample": text.strip()[:24]})
+        r["count"] += 1
+    missing = set_texts(path, changes) if changes else []
+    if zero:
+        _strip_lead(path, zero)
+    levels = sorted(rows.values(), key=lambda r: (r["indent"], -r["count"]))
+    res = {"ok": not missing, "levels": levels, "changed": len(changes) - len(missing)}
+    by_indent, by_mark = {}, {}
+    for r in levels:
+        by_indent.setdefault(r["indent"], []).append(r["bullet"])
+        by_mark.setdefault(r["bullet"], []).append(r["indent"])
+    warn = [f"들여쓰기 {i}칸에 기호가 여럿: {' '.join(b)}" for i, b in by_indent.items() if len(b) > 1]
+    warn += [f"기호 {b}가 서로 다른 위계(들여쓰기 {', '.join(map(str, i))}칸)에 쓰임" for b, i in by_mark.items() if len(i) > 1]
+    if warn:
+        res["warnings"] = warn
+    if changes:
+        res["note"] = "기호·앞 공백이 달라졌으니 확정 전에 indent를 돌려 내어쓰기를 다시 맞춥니다."
+    return res
+
+
+def cmd_table_pad(path, lr=510, tb=283):
+    """내용 표 칸의 안쪽 여백을 넓힌다. 글이 40자 이하인 작은 표(제목·장·절 상자, 띠)는 건드리지 않는다(▶·▼가 든 도식은 넣는다)."""
+    infos, data = hx.load(path)
+    tables = cells = skipped = 0
+
+    def wider(m):
+        v = {k: int(x) for k, x in re.findall(r'(left|right|top|bottom)="(\d+)"', m.group())}
+        return '<%s left="%d" right="%d" top="%d" bottom="%d"/>' % (
+            m.group(1), max(v.get("left", 0), lr), max(v.get("right", 0), lr), max(v.get("top", 0), tb), max(v.get("bottom", 0), tb))
+    for sec in hx.sections(data):
+        t, out, pos = data[sec].decode("utf-8"), [], 0
+        for m in re.finditer(r"<hp:tbl ", t):
+            if m.start() < pos:   # 표 안의 표는 바깥 표와 함께
+                continue
+            depth, end = 0, None
+            for k in re.finditer(r"<hp:tbl |</hp:tbl>", t[m.start():]):
+                depth += 1 if k.group().startswith("<hp:tbl") else -1
+                if depth == 0:
+                    end = m.start() + k.end()
+                    break
+            if end is None:
+                continue
+            seg = t[m.start():end]
+            txt = re.sub(r"<[^>]+>", "", seg)
+            if len(NORM.sub("", txt)) <= 40 and "▶" not in txt and "▼" not in txt:
+                skipped += 1
+                continue
+            seg = re.sub(r'(<hp:tc [^>]*?hasMargin=")0"', r'\g<1>1"', seg)
+            seg, n = re.subn(r"<(hp:cellMargin) [^>]*/>", wider, seg)
+            seg = re.sub(r"<(hp:inMargin) [^>]*/>", wider, seg, count=1)
+            tables, cells = tables + 1, cells + n
+            out += [t[pos:m.start()], seg]
+            pos = end
+        out.append(t[pos:])
+        data[sec] = "".join(out).encode("utf-8")
+    hx.save(path, infos, data)
+    return {"ok": True, "tables": tables, "cells": cells, "skipped": skipped,
+            "note": "행 높이가 늘어 쪽수가 달라질 수 있습니다. 확정(finalize) 때 다시 맞춥니다."}
+
+
 # ================================================================ 마무리(확정 뒤)
 def to_trash(p):
     """지우지 않고 휴지통으로. 윈도우는 휴지통(되살리기 가능), 맥은 ~/.Trash."""
@@ -3128,7 +3352,7 @@ def _refresh_preview_text(path):
         return False
 
 
-def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False):
+def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False, indent=False):
     """확정: 쪽 다듬기(fit) → 최종 파일로 저장 → 한글로 다시 저장(미리보기·조판 캐시)까지 **한글 하나로**.
     한글이 「접근 허용」을 묻는 것은 이 명령에서 한 번뿐이다(예전에는 fit·hwp_check가 따로 한글을 켜 두 번 이상 물었다)."""
     final = os.path.abspath(final)
@@ -3148,6 +3372,8 @@ def cmd_finalize(path, final, pages=None, shrink=False, overwrite=False):
         out["header_hidden_on"] = list(reversed(hide_header_on_attachments(path)))
     except Exception:  # noqa: BLE001
         pass
+    if indent:   # 쪽 다듬기 앞에: 내어쓰기가 깊어지면 줄 수가 달라진다. 같은 한글 하나로 한다
+        out["indent"] = cmd_indent(path) if hangul_available() else {"ok": False, "reason": "한글이 없어 내어쓰기 맞추기를 건너뜀"}
     out["fit"] = cmd_fit(path, pages, shrink)
     if out["fit"].get("ok") and pages and out["fit"].get("pages", 0) > pages:
         over = {"pages": out["fit"]["pages"], "target_pages": pages}
@@ -3306,6 +3532,8 @@ def main():
     if cmd == "relay":
         cmd_relay(path, int(opt("--port", "0")), int(opt("--ver", "0")), opt("--kind", "feedback"))
         return 0
+    if "--break" in a and a.index("--break") + 1 < len(a):
+        BREAK_MODE["char"] = a[a.index("--break") + 1].strip().lower() in ("글자", "char")
     if cmd == "ready":
         res = cmd_ready(path or os.getcwd())
         print(json.dumps(res, ensure_ascii=False), flush=True)
@@ -3412,15 +3640,35 @@ def main():
         res = cmd_clone_row(path, a[2], int(a[a.index("--count") + 1]) if "--count" in a else 1)
     elif cmd == "delete-row":
         res = cmd_delete_row(path, a[2])
+    elif cmd == "indent":
+        res = cmd_indent(path, [x for x in a[2:] if re.fullmatch(r"p\d+", x)], "--bullet-only" in a,
+                         int(a[a.index("--label-max") + 1]) if "--label-max" in a else 5)
+    elif cmd == "bullets":
+        mp = {}
+        if "--map" in a:
+            for pair in re.split(r"[,\s]+", a[a.index("--map") + 1].strip()):
+                if "=" in pair:
+                    k_, v_ = pair.split("=", 1)
+                    mp[k_] = v_
+        ld = {}
+        if "--lead" in a:
+            for pair in re.split(r"[,\s]+", a[a.index("--lead") + 1].strip()):
+                if "=" in pair:
+                    k_, v_ = pair.rsplit("=", 1)
+                    ld[k_] = int(v_)
+        res = cmd_bullets(path, mp or None, ld or None, "--space" in a)
+    elif cmd == "table-pad":
+        opt_ = lambda n, d: int(a[a.index(n) + 1]) if n in a else d
+        res = cmd_table_pad(path, opt_("--lr", 510), opt_("--tb", 283))
     elif cmd == "fit":
         res = cmd_fit(path, int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a, "--report" in a)
     elif cmd == "serve":
         res = cmd_serve(path, "--no-open" not in a, float(a[a.index("--timeout") + 1]) if "--timeout" in a else 180)
     elif cmd == "finalize":
         if len(a) < 3:
-            res = {"ok": False, "reason": "사용법: paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink] [--overwrite]"}
+            res = {"ok": False, "reason": "사용법: paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink] [--overwrite] [--indent] [--break 글자]"}
         else:
-            res = cmd_finalize(path, a[2], int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a, "--overwrite" in a)
+            res = cmd_finalize(path, a[2], int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a, "--overwrite" in a, "--indent" in a)
     elif cmd == "finish":
         if len(a) < 3:
             res = {"ok": False, "reason": "사용법: paper.py finish <작업본.hwpx> <최종.hwpx> [--keep]"}
