@@ -75,16 +75,23 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
     python paper.py indent <작업본.hwpx> [pid …] [--bullet-only] [--label-max N]
         내어쓰기 맞추기(한글 필요): 한글에서 문단마다 내용이 시작하는 자리에 커서를 두고 Shift+Tab(내어쓰기)을 실행한다.
         둘째 줄부터가 첫 줄의 내용 시작 위치에 정확히 맞는다(글꼴·장평·양쪽 정렬이 반영된 한글의 실제 위치).
-          - 「◦항 목: 내용」처럼 짧은 항목 이름(공백 빼고 N자 이하, 기본 7)과 쌍점이 있으면 쌍점 뒤에 맞춘다.
+          - 「◦항 목: 내용」처럼 짧은 항목 이름(공백 빼고 N자 이하, 기본 5)과 쌍점이 있으면 쌍점 뒤에 맞춘다(이름이 길면 둘째 줄이 너무 깊이 들어가 기호 뒤에 맞춘다).
           - 그 밖의 기호 줄(❍ ◦ □ ○ - · ※, 1. 가. 1) 가) (1) (가) ① 등)은 기호 뒤에 맞춘다.
           - --bullet-only: 항목 이름이 있어도 늘 기호 뒤에 맞춘다. pid를 주면 그 문단만.
         표 칸·제목 상자 안 문단은 건드리지 않는다. 글을 다 고친 뒤 확정 직전에 한 번 돌린다(finalize --indent가 같은 일을 한다).
         결과: {"ok", "aligned", "label", "bullet", "missed"}
-    python paper.py bullets <작업본.hwpx> [--map "❍=□,◦=○"]
+    python paper.py bullets <작업본.hwpx> [--map "❍=□,◦=○"] [--lead "□=0,○=2,-=4,·=6,※=4"] [--space]
         줄 머리 기호 보기·바꾸기. --map 없이 부르면 본문 줄 머리 기호를 들여쓰기(앞 공백 수)별로 세어 보여 준다
         (위계가 다른데 모양이 같은 기호, 같은 위계인데 다른 기호를 찾을 때). --map을 주면 줄 머리의 그 기호만 바꾼다
         (문장 속 같은 글자는 그대로). 기호를 바꾼 뒤에는 indent를 다시 돌린다(기호 너비가 달라진다).
+        --lead: 기호마다 줄 시작 칸(앞 공백 수)을 맞춘다. 위계가 하나 내려갈 때마다 2칸(한글 1자)이 기준이다
+        (□=0, ○=2, -=4, ·=6). 양식 줄에 박힌 앞 공백(「 ❍ 」 1칸, 「    ◦」 4칸)을 그대로 쓰면 아래 위계가 너무 들어간다.
+        --space: 기호와 글 사이를 한 칸으로 맞춘다(「○글」 → 「○ 글」, 여러 칸도 한 칸으로).
         결과: {"ok", "levels": [{"indent", "bullet", "count", "sample"}], "changed"}
+    python paper.py table-pad <작업본.hwpx> [--lr 510] [--tb 283]
+        표 칸 안쪽 여백을 넓힌다(HWPUNIT, 기본 좌우 1.8mm·상하 1.0mm). 글이 칸 선에 붙어 보일 때.
+        글이 40자 이하인 작은 표(제목·장·절 상자, 한 줄 띠)는 양식 디자인이라 건드리지 않는다(▶·▼가 든 흐름도·체계도는 넣는다).
+        이미 더 넓은 여백은 줄이지 않는다. 결과: {"ok", "tables", "cells", "skipped"}
         결과: {"pages", "tightened", "suggest_shorten", "word_splits", "orphan_headings", "line_scale", "font_scale", "note"}
     python paper.py serve <작업본.hwpx> [--no-open] [--timeout 분]
         검토 화면을 띄우고 기다린다. **Claude Code에서는 백그라운드로 실행**한다.
@@ -2644,28 +2651,30 @@ def cmd_ready(work):
 # ================================================================ 줄 머리 기호·내어쓰기
 BULLET_CHARS = "❍○◦●□■▢◆◇▷▶▸•·ㆍ∙‧※＊*\\-–—"
 _NUM_MARK = r"(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.?|\d{1,2}[.)]|[가나다라마바사아자차카타파하][.)]|\(\d{1,2}\)|\([가나다라마바사아자차카타파하]\)|[①-⑳]|[㉮-㉻])"
-_MARK_RE = re.compile(r"^(\s*)([%s]|%s)(\s*)(?=\S)" % (BULLET_CHARS, _NUM_MARK))
-_LABEL_RE = re.compile(r"^(\s*(?:[%s]|%s)\s*)([^:：]{1,24}?)([:：]\s+)(?=\S)" % (BULLET_CHARS, _NUM_MARK))
+# 기호 바로 뒤에 같은 글자가 오면 기호가 아니다(「○○중학교」「--」 같은 빈칸·줄)
+_MARK_RE = re.compile(r"^(\s*)([%s]|%s)(?!\2)(\s*)(?=\S)" % (BULLET_CHARS, _NUM_MARK))
+_LABEL_REST = re.compile(r"([^:：]{1,24}?)([:：]\s+)(?=\S)")
 
 
-def indent_targets(paras, pids=None, bullet_only=False, label_max=7):
+def indent_targets(paras, pids=None, bullet_only=False, label_max=5):
     """내어쓰기를 맞출 문단과 커서 자리. [(pid, 글, 커서 자리(글자 수), "label"|"bullet")] — 문서 순서."""
     out = []
     for p in paras:
         if p["table"] or p["outer"] != p["pid"] or (pids and p["pid"] not in pids):
             continue
         t = p["text"]
-        m = None if bullet_only else _LABEL_RE.match(t)
-        if m and len(re.sub(r"\s", "", m.group(2))) <= label_max:
-            out.append((p["pid"], t, m.end(), "label"))
-            continue
         m = _MARK_RE.match(t)
-        if m and m.end() < len(t):
+        if not m or m.end() >= len(t):
+            continue
+        lm = None if bullet_only else _LABEL_REST.match(t, m.end())
+        if lm and len(re.sub(r"\s", "", lm.group(1))) <= label_max:
+            out.append((p["pid"], t, lm.end(), "label"))
+        else:
             out.append((p["pid"], t, m.end(), "bullet"))
     return out
 
 
-def cmd_indent(path, pids=None, bullet_only=False, label_max=7):
+def cmd_indent(path, pids=None, bullet_only=False, label_max=5):
     """한글에서 문단마다 내용 시작 자리에 커서를 두고 Shift+Tab(ParagraphShapeIndentAtCaret)을 실행한다.
     양식에 박힌 고정 내어쓰기 값과 달리, 그 문단의 글꼴·장평·양쪽 정렬이 반영된 실제 위치에 둘째 줄이 맞는다."""
     path = os.path.abspath(path)
@@ -2717,24 +2726,54 @@ def cmd_indent(path, pids=None, bullet_only=False, label_max=7):
     return res
 
 
-def cmd_bullets(path, mapping=None):
-    """본문 줄 머리 기호를 들여쓰기(앞 공백 수)별로 세고, mapping({"❍": "□"})이 있으면 줄 머리의 그 기호만 바꾼다."""
+def _strip_lead(path, pids):
+    """set_texts는 새 글이 공백 없이 시작하면 원래 앞 공백을 남긴다. 줄 시작을 0칸으로 할 문단은 그 앞 공백을 직접 뺀다."""
+    infos, data, paras = model(path)
+    n = 0
+    for sec in hx.sections(data):
+        t, out, pos = data[sec].decode("utf-8"), [], 0
+        for p in sorted((q for q in paras if q["sec"] == sec and q["pid"] in pids), key=lambda q: q["start"]):
+            seg = t[p["start"]:p["end"]]
+            seg2 = re.sub(r"<hp:t>\s+</hp:t>", "<hp:t></hp:t>", seg)          # 공백만 든 앞 조각
+            seg2 = re.sub(r"(<hp:t>)\s+(?=\S)", r"\1", seg2, count=1)          # 첫 글 조각의 앞 공백
+            n += seg2 != seg
+            out += [t[pos:p["start"]], seg2]
+            pos = p["end"]
+        out.append(t[pos:])
+        data[sec] = "".join(out).encode("utf-8")
+    hx.save(path, infos, data)
+    return n
+
+
+def cmd_bullets(path, mapping=None, lead=None, space=False):
+    """본문 줄 머리 기호를 들여쓰기(앞 공백 수)별로 세고, mapping({"❍": "□"})이 있으면 줄 머리의 그 기호만 바꾼다.
+    lead({"□": 0, "○": 2})는 기호마다 줄 시작 칸을, space는 기호와 글 사이 한 칸을 맞춘다."""
     _, _, paras = model(path)
-    rows, changes = {}, {}
+    rows, changes, zero = {}, {}, set()
     for p in paras:
         if p["table"] or p["outer"] != p["pid"]:
             continue
         m = _MARK_RE.match(p["text"])
         if not m:
             continue
-        lead, mark, text = m.group(1), m.group(2), p["text"]
+        ws, mark, gap, text = m.group(1), m.group(2), m.group(3), p["text"]
         if mapping and mark in mapping:
             mark = mapping[mark]
-            text = changes[p["pid"]] = lead + mark + text[m.end(2):]
-        key = (len(lead), mark if len(mark) == 1 and mark in BULLET_CHARS.replace("\\", "") else re.sub(r"[0-9가-하ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+", "n", mark))
+        if lead and mark in lead:
+            ws = " " * lead[mark]
+        if space:
+            gap = " "
+        new = ws + mark + gap + text[m.end():]
+        if new != text:
+            text = changes[p["pid"]] = new
+            if not ws and m.group(1):
+                zero.add(p["pid"])
+        key = (len(ws), mark if len(mark) == 1 and mark in BULLET_CHARS.replace("\\", "") else re.sub(r"[0-9가-하ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+", "n", mark))
         r = rows.setdefault(key, {"indent": key[0], "bullet": key[1], "count": 0, "sample": text.strip()[:24]})
         r["count"] += 1
     missing = set_texts(path, changes) if changes else []
+    if zero:
+        _strip_lead(path, zero)
     levels = sorted(rows.values(), key=lambda r: (r["indent"], -r["count"]))
     res = {"ok": not missing, "levels": levels, "changed": len(changes) - len(missing)}
     by_indent, by_mark = {}, {}
@@ -2746,8 +2785,48 @@ def cmd_bullets(path, mapping=None):
     if warn:
         res["warnings"] = warn
     if changes:
-        res["note"] = "기호 너비가 달라졌으니 확정 전에 indent를 돌려 내어쓰기를 다시 맞춥니다."
+        res["note"] = "기호·앞 공백이 달라졌으니 확정 전에 indent를 돌려 내어쓰기를 다시 맞춥니다."
     return res
+
+
+def cmd_table_pad(path, lr=510, tb=283):
+    """내용 표 칸의 안쪽 여백을 넓힌다. 글이 40자 이하인 작은 표(제목·장·절 상자, 띠)는 건드리지 않는다(▶·▼가 든 도식은 넣는다)."""
+    infos, data = hx.load(path)
+    tables = cells = skipped = 0
+
+    def wider(m):
+        v = {k: int(x) for k, x in re.findall(r'(left|right|top|bottom)="(\d+)"', m.group())}
+        return '<%s left="%d" right="%d" top="%d" bottom="%d"/>' % (
+            m.group(1), max(v.get("left", 0), lr), max(v.get("right", 0), lr), max(v.get("top", 0), tb), max(v.get("bottom", 0), tb))
+    for sec in hx.sections(data):
+        t, out, pos = data[sec].decode("utf-8"), [], 0
+        for m in re.finditer(r"<hp:tbl ", t):
+            if m.start() < pos:   # 표 안의 표는 바깥 표와 함께
+                continue
+            depth, end = 0, None
+            for k in re.finditer(r"<hp:tbl |</hp:tbl>", t[m.start():]):
+                depth += 1 if k.group().startswith("<hp:tbl") else -1
+                if depth == 0:
+                    end = m.start() + k.end()
+                    break
+            if end is None:
+                continue
+            seg = t[m.start():end]
+            txt = re.sub(r"<[^>]+>", "", seg)
+            if len(NORM.sub("", txt)) <= 40 and "▶" not in txt and "▼" not in txt:
+                skipped += 1
+                continue
+            seg = re.sub(r'(<hp:tc [^>]*?hasMargin=")0"', r'\g<1>1"', seg)
+            seg, n = re.subn(r"<(hp:cellMargin) [^>]*/>", wider, seg)
+            seg = re.sub(r"<(hp:inMargin) [^>]*/>", wider, seg, count=1)
+            tables, cells = tables + 1, cells + n
+            out += [t[pos:m.start()], seg]
+            pos = end
+        out.append(t[pos:])
+        data[sec] = "".join(out).encode("utf-8")
+    hx.save(path, infos, data)
+    return {"ok": True, "tables": tables, "cells": cells, "skipped": skipped,
+            "note": "행 높이가 늘어 쪽수가 달라질 수 있습니다. 확정(finalize) 때 다시 맞춥니다."}
 
 
 # ================================================================ 마무리(확정 뒤)
@@ -3105,7 +3184,7 @@ def main():
         res = cmd_delete_row(path, a[2])
     elif cmd == "indent":
         res = cmd_indent(path, [x for x in a[2:] if re.fullmatch(r"p\d+", x)], "--bullet-only" in a,
-                         int(a[a.index("--label-max") + 1]) if "--label-max" in a else 7)
+                         int(a[a.index("--label-max") + 1]) if "--label-max" in a else 5)
     elif cmd == "bullets":
         mp = {}
         if "--map" in a:
@@ -3113,7 +3192,16 @@ def main():
                 if "=" in pair:
                     k_, v_ = pair.split("=", 1)
                     mp[k_] = v_
-        res = cmd_bullets(path, mp or None)
+        ld = {}
+        if "--lead" in a:
+            for pair in re.split(r"[,\s]+", a[a.index("--lead") + 1].strip()):
+                if "=" in pair:
+                    k_, v_ = pair.rsplit("=", 1)
+                    ld[k_] = int(v_)
+        res = cmd_bullets(path, mp or None, ld or None, "--space" in a)
+    elif cmd == "table-pad":
+        opt_ = lambda n, d: int(a[a.index(n) + 1]) if n in a else d
+        res = cmd_table_pad(path, opt_("--lr", 510), opt_("--tb", 283))
     elif cmd == "fit":
         res = cmd_fit(path, int(a[a.index("--pages") + 1]) if "--pages" in a else None, "--shrink" in a, "--report" in a)
     elif cmd == "serve":
