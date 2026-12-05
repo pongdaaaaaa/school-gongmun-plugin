@@ -76,6 +76,11 @@ Claude는 작업본의 문단을 아래 명령으로 고치고, `serve`로 검�
         사용자의 더블클릭 수정은 그 자리에서 작업본에 바로 반영된다(이 명령이 고친다).
         「Claude에게 의견 전송」·「확정하고 한글 파일로 만들기」를 누르면 결과를 출력하고 끝난다.
 
+    python paper.py ask <작업본.hwpx> @물음.json [--wait 초] | --cancel
+        의견을 받은 뒤 고치는 동안 기다리는 검토 화면에 질문을 띄우고 답을 기다린다({"question","header","options":[{"label","description"}]}).
+        화면이 없거나 답이 없으면 ok:false → AskUserQuestion으로 묻는다. 백그라운드로 띄운다.
+    python paper.py note <작업본.hwpx> "한 일"
+        기다리는 검토 화면의 「한 일」 목록에 한 줄(보통은 set의 "_note"로 충분).
     python paper.py finalize <작업본.hwpx> <최종.hwpx> [--pages N] [--shrink] [--overwrite]
         확정: 쪽 다듬기(fit) → 최종 파일 저장 → 한글로 다시 저장을 한글 하나로(「접근 허용」은 여기서 한 번).
         한글이 없으면 rhwp로 재서 맞춘다. --pages를 빼면 고정.json의 쪽수. 넘치면 over_pages.
@@ -2082,15 +2087,25 @@ class Session:
         self.lock_path = os.path.join(self.rec, "마감.json")
         self.edited = []
 
-    def locks(self):
-        if not os.path.exists(self.lock_path):
+    def _lock_raw(self):
+        try:
+            return _lock_items(json.load(open(self.lock_path, encoding="utf-8"))) if os.path.exists(self.lock_path) else []
+        except (OSError, ValueError):
             return []
-        return [x["text"] for x in _lock_items(json.load(open(self.lock_path, encoding="utf-8")))]
 
-    def save_locks(self, texts):
+    def locks(self):
+        return [x["text"] for x in self._lock_raw()]
+
+    def auto_locks(self):
+        """직접 수정으로 저절로 마감된 글(사용자가 [마감]을 누른 것이 아님). 판이 바뀌어도 다시 고칠 수 있다.
+        예전에는 이 표시가 serve 한 번 동안만 메모리에 있어, 다음 판에서 같은 문장(예: 제목)을 또 고치면 「찾을 수 없습니다」로 막혔다."""
+        return [x["text"] for x in self._lock_raw() if x.get("auto")]
+
+    def save_locks(self, texts, auto=None):
         # 줄바꿈이 든 글(직접 수정에서 Shift+Enter)은 문단이 여러 개가 되므로 줄마다 따로 마감한다.
         # 한 덩어리로 두면 판마다 「마감한 문단이 바뀌었다」며 첫 줄을 다시 넣어 문단이 하나씩 늘었다. 빈 글은 넣지 않는다.
         texts = [ln for t in texts for ln in str(t).split("\n") if NORM.sub("", ln)]
+        auto = set(self.auto_locks()) if auto is None else {ln for t in auto for ln in str(t).split("\n")}
         _, _, paras = model(self.path)
         ne = [p for p in paras if NORM.sub("", p["text"])]
         pos = {p["text"]: i for i, p in enumerate(ne)}
@@ -2101,8 +2116,11 @@ class Session:
             if i is None and NORM.sub("", t) in npos:   # 앞 공백 등만 다르면 문서의 실제 글로 맞춘다
                 i = npos[NORM.sub("", t)]
                 t = ne[i]["text"]
-            items.append({"text": t, "prev": ne[i - 1]["text"] if i not in (None, 0) else None,
-                          "next": ne[i + 1]["text"] if i is not None and i + 1 < len(ne) else None})
+            it = {"text": t, "prev": ne[i - 1]["text"] if i not in (None, 0) else None,
+                  "next": ne[i + 1]["text"] if i is not None and i + 1 < len(ne) else None}
+            if t in auto:
+                it["auto"] = True
+            items.append(it)
         json.dump(items, open(self.lock_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
     def fixed(self):
@@ -2170,7 +2188,7 @@ class Session:
             or next((r["text"].strip() for r in rows_t if len(r["text"].strip()) > 4), os.path.basename(self.path))
         return {"version": version, "view": view, "pages": pages, "approx": view["kind"] != "hangul", "hangul": hangul_available(), "rows": rows, "fixed": fixed, "locks": sorted(locks),
                 "warnings": extra_warn + warnings, "unfilled": unfilled, "nchg": sum(1 for r in rows if r["st"] == "chg"), "nsug": sum(1 for r in rows if NORM.sub("", r["text"]) in sugg),
-                "title": title[:60], "folder": os.path.basename(os.path.dirname(self.dir)) or os.path.basename(self.dir),
+                "auto_locks": sorted(set(self.auto_locks()) & locks), "title": title[:60], "folder": os.path.basename(os.path.dirname(self.dir)) or os.path.basename(self.dir),
                 "questions": self.questions(), "eta": eta_calibration(), "worries_done": worries_done()}
 
     def questions(self):
@@ -2188,25 +2206,80 @@ class Session:
                 out.append({"id": str(x.get("id", i)), "q": str(x["q"]).strip(), "suggest": str(x.get("suggest", "") or "").strip()})
         return out
 
-    def apply_edit(self, pid, text):
+    def apply_edit(self, pid, text, old=None, unlock=False):
+        """화면에서 두 번 눌러 고친 글을 작업본에 넣는다. 돌려주는 값: (True, None) 또는 (False, 이유 코드).
+        이유 코드: locked(사용자가 마감) · notfound(그 문장을 못 찾음). old(화면이 본 원래 글)가 오면 pid가 밀렸어도 글로 다시 찾는다."""
         _, _, paras = model(self.path)
         p = next((x for x in paras if x["pid"] == pid), None)
+        if old is not None and (not p or p["text"] != old):   # 화면과 작업본의 문단 번호가 어긋났으면 글로 찾는다
+            same = [x for x in paras if x["text"] == old] or [x for x in paras if NORM.sub("", x["text"]) == NORM.sub("", old) and NORM.sub("", old)]
+            p = same[0] if len(same) == 1 else (min(same, key=lambda x: abs(int(x["pid"][1:]) - int(str(pid)[1:] or 0))) if same else None)
         if not p:
-            return False
+            return False, "notfound"
         locks = self.locks()
         # 직접 수정으로 저절로 마감된 문단은 다시 고칠 수 있게 한다(오타를 또 고치는 일). 사용자가 [마감]한 문단만 막는다.
-        auto = {ln for e in self.edited for ln in e["after"].split("\n")}
-        if p["text"] in locks and p["text"] not in auto:
-            return False
-        set_texts(self.path, {pid: text})
-        self.edited.append({"pid": pid, "before": p["text"], "after": text})
-        self.save_locks([t for t in locks if t != p["text"]] + [text])
-        return True
+        auto = set(self.auto_locks()) | {ln for e in self.edited for ln in e["after"].split("\n")}
+        if p["text"] in locks and p["text"] not in auto and not unlock:
+            return False, "locked"
+        set_texts(self.path, {p["pid"]: text})
+        self.edited.append({"pid": p["pid"], "before": p["text"], "after": text})
+        self.save_locks([t for t in locks if t != p["text"]] + [text], auto=(auto - {p["text"]}) | set(text.split("\n")))
+        return True, None
+
+    def old_view(self, n):
+        """지난 판(.기록/vN.hwpx)의 쪽 그림과 문단. 판 파일은 바뀌지 않으므로 한 번 그리면 다시 쓴다(처음 0.5~3초)."""
+        cache = self.__dict__.setdefault("_old_views", {})
+        lock = self.__dict__.setdefault("_old_lock", threading.Lock())
+        with lock:
+            if n in cache:
+                return cache[n]
+            src = os.path.join(self.rec, f"v{n}.hwpx")
+            if not os.path.exists(src):
+                return None
+            _, _, ops = model(src)
+            pages = render_rhwp(src)
+            attach_pids(pages, ops)
+            rows = [{"pid": q["pid"], "text": q["text"]} for q in ops if NORM.sub("", q["text"])]
+            cache[n] = (pages, rows)
+            return cache[n]
+
+    def compare(self, n, cur_rows):
+        """판 비교: 지난 판 쪽 그림 + 바뀐 곳 목록(문단 글을 순서대로 맞춰 봄) + 같은 문단 짝(같이 넘기기용)."""
+        ov = self.old_view(n)
+        if not ov:
+            return {"ok": False, "reason": f"v{n} 판 파일이 없습니다"}
+        pages, orows = ov
+        a, b = [r["text"] for r in orows], [r["text"] for r in cur_rows]
+        sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+        pairs, changes = [], []
+        cut = lambda t: re.sub(r"\s+", " ", t).strip()
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                pairs += [[orows[i1 + k]["pid"], cur_rows[j1 + k]["pid"]] for k in range(i2 - i1)]
+                continue
+            old, new = orows[i1:i2], cur_rows[j1:j2]
+            kind = {"replace": "바뀜", "delete": "지움", "insert": "새로 넣음"}[tag]
+            lab = cut((new or old)[0]["text"])[:34]
+            changes.append({"kind": kind, "label": lab, "old": [r["pid"] for r in old], "new": [r["pid"] for r in new],
+                            "ao": orows[i1 - 1]["pid"] if i1 > 0 else None, "an": cur_rows[j1 - 1]["pid"] if j1 > 0 else None,
+                            "oldt": [cut(r["text"]) for r in old][:6], "newt": [cut(r["text"]) for r in new][:6]})
+            if old and new:
+                pairs.append([old[0]["pid"], new[0]["pid"]])
+        return {"ok": True, "v": n, "pages": pages, "rows": orows, "changes": changes, "pairs": pairs}
 
     def change_locks(self, lock=(), unlock=()):
         """검토 화면의 [마감]·[마감취소]를 바로 저장한다(예전에는 의견 전송 때만 반영돼, 마감을 풀어도 직접 수정이 막혔다)."""
         drop = set(unlock)
-        self.save_locks([t for t in self.locks() if t not in drop] + [t for t in lock if t not in drop])
+        # 사용자가 [마감]을 누른 글은 「저절로 마감」이 아니다(다시 고치려면 마감을 풀어야 함)
+        auto = set(self.auto_locks()) - set(lock)
+        self.save_locks([t for t in self.locks() if t not in drop] + [t for t in lock if t not in drop], auto=auto)
+
+
+def _quiet(fn, *a):
+    try:
+        return fn(*a)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def next_version(rec):
@@ -2397,6 +2470,319 @@ def take_sent(rec_dir):
     return sec
 
 
+
+# ================================================================ 기다리는 동안의 화면 연결(대기 서버·한 일 목록·Claude의 질문)
+# 의견을 보내면 검토 서버(serve)는 끝나고 Claude가 작업본을 고친다. 그동안 화면이 「무엇을 하는지」 보고 Claude의 질문에도
+# 답할 수 있게, 같은 주소에 작은 대기 서버(relay)를 따로 띄워 둔다. Claude가 고치는 명령(set·arrange·delete…)은
+# .기록/진행.jsonl에 한 줄씩 남기고, 대기 서버가 그것을 화면에 보여 준다. 다음 serve가 뜨면 대기 서버는 스스로 물러난다.
+def _rec_of(path):
+    return os.path.join(os.path.dirname(os.path.abspath(path)), ".기록")
+
+
+def progress(path, text, kind="ok"):
+    """검토 화면의 「한 일」 목록에 한 줄 더한다(kind: ok 끝낸 일 · now 하는 중 · ask 질문 · note 알림)."""
+    rec = _rec_of(path)
+    if not text or not os.path.isdir(rec):
+        return
+    try:
+        with open(os.path.join(rec, "진행.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": round(time.time(), 1), "k": kind, "x": re.sub(r"\s+", " ", str(text)).strip()[:240]}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def progress_reset(rec, first=None):
+    try:
+        with open(os.path.join(rec, "진행.jsonl"), "w", encoding="utf-8") as f:
+            if first:
+                f.write(json.dumps({"t": round(time.time(), 1), "k": "ok", "x": first}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def read_progress(rec, since=0):
+    out = []
+    try:
+        for ln in open(os.path.join(rec, "진행.jsonl"), encoding="utf-8").read().splitlines():
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    return out[max(0, since):], len(out)
+
+
+def _ask_path(rec):
+    return os.path.join(rec, "물음.json")
+
+
+def read_ask(rec):
+    try:
+        q = json.load(open(_ask_path(rec), encoding="utf-8"))
+        return q if isinstance(q, dict) and q.get("id") and not q.get("answer") else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_answer(rec, body):
+    """화면에서 고른 답을 물음.json에 적는다(ask 명령이 읽어 Claude에게 돌려준다)."""
+    q = read_ask(rec)
+    a = str(body.get("a", "") or "").strip()[:500]
+    if not q or str(body.get("id")) != str(q["id"]) or not a:
+        return False
+    q["answer"] = a
+    q["answered_at"] = time.time()
+    tmp = _ask_path(rec) + ".tmp"
+    json.dump(q, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
+    os.replace(tmp, _ask_path(rec))
+    return True
+
+
+def _progress_get(rec, path_qs):
+    m = re.search(r"since=(\d+)", path_qs)
+    lines, n = read_progress(rec, int(m.group(1)) if m else 0)
+    return json.dumps({"lines": lines, "n": n, "ask": read_ask(rec)}, ensure_ascii=False)
+
+
+def _relay_info(rec):
+    try:
+        return json.load(open(os.path.join(rec, "relay.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _port_free(port):
+    import socket
+    s_ = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s_.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s_.close()
+
+
+def stop_relay(rec, wait_s=3.0):
+    """떠 있는 대기 서버를 내린다(새 판 serve·finish가 같은 주소를 쓰기 전에). 없으면 그냥 돌아온다."""
+    import urllib.request
+    info = _relay_info(rec)
+    if not info:
+        return False
+    port = int(info.get("port", 0) or 0)
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/__stop?token={info.get('token', '')}", data=b"{}", method="POST")
+        urllib.request.urlopen(req, timeout=1.5).read()
+    except Exception:  # noqa: BLE001
+        pass
+    t_end = time.time() + wait_s
+    while time.time() < t_end and port and not _port_free(port):
+        time.sleep(0.1)
+    if port and not _port_free(port) and info.get("pid"):   # 대답이 없으면 그 프로세스를 끝낸다(이 프로그램이 띄운 것만)
+        try:
+            import signal
+            os.kill(int(info["pid"]), signal.SIGTERM)
+        except Exception:  # noqa: BLE001
+            pass
+        t_end = time.time() + 2
+        while time.time() < t_end and not _port_free(port):
+            time.sleep(0.1)
+    try:
+        os.remove(os.path.join(rec, "relay.json"))   # 대기 서버가 남긴 임시 파일
+    except OSError:
+        pass
+    return True
+
+
+def relay_alive(rec):
+    import urllib.request
+    info = _relay_info(rec)
+    if not info:
+        return None
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{int(info['port'])}/ver", timeout=1.5).read()
+        return info
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def spawn_relay(path, port, ver, kind="feedback"):
+    """대기 서버를 따로 띄운다(Claude의 명령이 끝나도 살아 있게). 2초 안에 뜨면 True."""
+    rec = _rec_of(path)
+    args = [sys.executable, os.path.abspath(__file__), "relay", os.path.abspath(path), "--port", str(port), "--ver", str(ver), "--kind", kind]
+    kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, cwd=os.path.dirname(os.path.abspath(path)))
+    if os.name == "nt":
+        kw["creationflags"] = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP(창 없이, Claude 명령이 끝나도 남게)
+    else:
+        kw["start_new_session"] = True
+    try:
+        subprocess.Popen(args, **kw)
+    except OSError:
+        return False
+    t_end = time.time() + 3
+    while time.time() < t_end:
+        if _relay_info(rec):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def cmd_relay(path, port, ver, kind="feedback", ttl=3 * 3600):
+    """대기 서버 본체(paper.py relay). 사용자는 보통 이것을 직접 부르지 않는다."""
+    import secrets
+    rec = _rec_of(path)
+    token = secrets.token_hex(8)
+    stop = threading.Event()
+    page_file = os.path.join(rec, "page.html")
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json"):
+            b = body.encode("utf-8") if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", ctype + "; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def _json(self):
+            try:
+                return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0) or 0)).decode("utf-8") or "{}")
+            except ValueError:
+                return {}
+
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/ver":
+                return self._send(200, json.dumps({"v": ver, "ready": False, "done": False, "relay": True, "kind": kind}))
+            if p == "/progress":
+                return self._send(200, _progress_get(rec, self.path))
+            if p in ("/", "/index.html"):
+                try:
+                    return self._send(200, open(page_file, "rb").read(), "text/html")
+                except OSError:
+                    return self._send(200, WAIT_PAGE, "text/html")
+            if p == "/worries":
+                return self._send(200, json.dumps(_worries_local(), ensure_ascii=False))
+            self._send(404, "{}")
+
+        def do_POST(self):
+            p = self.path.split("?")[0]
+            if p == "/__stop":
+                if f"token={token}" in self.path:
+                    self._send(200, "{}")
+                    stop.set()
+                    return
+                return self._send(403, "{}")
+            body = self._json()
+            if p == "/answer":
+                ok = write_answer(rec, body)
+                return self._send(200 if ok else 409, json.dumps({"ok": ok}))
+            if p == "/worry":
+                try:
+                    ok = record_worry(body)
+                except Exception:  # noqa: BLE001
+                    ok = False
+                return self._send(200 if ok else 400, json.dumps({"ok": ok}))
+            if p in ("/edit", "/locks", "/fixed", "/feedback", "/exact"):
+                return self._send(503, json.dumps({"ok": False, "reason": "Claude가 고치는 중이에요. 새 판이 오면 다시 해 주세요"}, ensure_ascii=False))
+            self._send(404, "{}")
+
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", int(port)), H)
+    except OSError:
+        return {"ok": False, "reason": "주소가 쓰이는 중"}
+    json.dump({"pid": os.getpid(), "port": int(port), "token": token, "ver": ver, "at": time.time()},
+              open(os.path.join(rec, "relay.json"), "w", encoding="utf-8"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    t_end = time.time() + ttl
+    while not stop.is_set() and time.time() < t_end:
+        if not os.path.isdir(rec):   # 확정 뒤 작업 폴더가 정리되면 끝
+            break
+        stop.wait(2)
+    srv.shutdown()
+    srv.server_close()
+    info = _relay_info(rec)
+    if info and info.get("token") == token:
+        try:
+            os.remove(os.path.join(rec, "relay.json"))
+        except OSError:
+            pass
+    return {"ok": True}
+
+
+def cmd_ask(path, spec, wait_s=600, cancel=False):
+    """검토 화면에 Claude의 질문을 띄우고 답을 기다린다(paper.py ask). 사용자가 화면에서 고르면 그 답을 돌려준다.
+    검토 화면이 없으면 곧바로 ok:false → 채팅(AskUserQuestion)으로 묻는다."""
+    import uuid
+    rec = _rec_of(path)
+    if cancel:
+        q = read_ask(rec)
+        if q:
+            q["answer"] = "(Claude 창에서 답함)"
+            json.dump(q, open(_ask_path(rec), "w", encoding="utf-8"), ensure_ascii=False)
+            progress(path, "Claude 창에서 답을 받았어요", "ok")
+        return {"ok": True, "cancelled": bool(q)}
+    if not relay_alive(rec):
+        sv = {}
+        try:
+            sv = json.load(open(os.path.join(rec, "serve.json"), encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        if not sv.get("port") or not _port_free(int(sv["port"])) or not spawn_relay(path, int(sv["port"]), int(sv.get("ver", 0))):
+            return {"ok": False, "event": "no_screen", "note": "검토 화면이 떠 있지 않습니다. AskUserQuestion으로 채팅에서 물으세요."}
+    if isinstance(spec, list):
+        spec = spec[0] if spec else {}
+    qtext = str(spec.get("question") or spec.get("q") or "").strip()
+    if not qtext:
+        return {"ok": False, "reason": "질문(question)이 비었습니다"}
+    opts = []
+    for o in spec.get("options", []) or []:
+        if isinstance(o, str):
+            o = {"label": o}
+        if isinstance(o, dict) and str(o.get("label", "")).strip():
+            opts.append({"label": str(o["label"]).strip()[:80], "description": str(o.get("description", "") or "").strip()[:200]})
+    q = {"id": uuid.uuid4().hex[:10], "q": qtext[:600], "header": str(spec.get("header", "") or "")[:30], "options": opts[:6],
+         "other": spec.get("other", True) is not False, "t": time.time()}
+    json.dump(q, open(_ask_path(rec), "w", encoding="utf-8"), ensure_ascii=False)
+    progress(path, qtext[:120], "ask")
+    t_end = time.time() + wait_s
+    while time.time() < t_end:
+        try:
+            cur = json.load(open(_ask_path(rec), encoding="utf-8"))
+        except (OSError, ValueError):
+            cur = {}
+        if cur.get("id") != q["id"]:
+            return {"ok": False, "event": "replaced", "note": "다른 질문이 그 자리를 차지했습니다"}
+        if cur.get("answer"):
+            a = cur["answer"]
+            progress(path, f"답을 받았어요: {a}", "ok")
+            return {"ok": True, "answer": a, "via": "page" if a != "(Claude 창에서 답함)" else "chat",
+                    "note": "이 답대로 이어서 고치고, 끝나면 곧바로 serve를 다시 띄운다."}
+        time.sleep(0.4)
+    cur = read_ask(rec)
+    if cur and cur.get("id") == q["id"]:
+        cur["answer"] = "(시간이 지나 채팅으로 물음)"
+        json.dump(cur, open(_ask_path(rec), "w", encoding="utf-8"), ensure_ascii=False)
+    progress(path, "화면에서 답이 없어 Claude 창에서 물어요", "note")
+    return {"ok": False, "event": "timeout", "note": "화면에서 답이 없었습니다. AskUserQuestion으로 채팅에서 같은 질문을 하세요."}
+
+
+def describe_cmd(cmd, a, res):
+    """고치는 명령을 「한 일」 한 줄로(검토 화면이 보여 줌)."""
+    n = lambda k: len(res.get(k) or []) if isinstance(res, dict) else 0
+    return {"arrange": "문서 뼈대를 다시 짰어요", "table": "표 내용을 고쳤어요", "delete-section": "장 하나를 지웠어요",
+            "clone": "문단을 하나 더 만들었어요", "break": "쪽 나눔을 고쳤어요", "emph": "강조를 넣었어요",
+            "clone-row": "표에 줄을 더했어요", "delete-row": "표에서 줄을 지웠어요", "clone-col": "표에 칸을 더했어요", "delete-col": "표에서 칸을 지웠어요",
+            "keep": "문단이 쪽에서 갈라지지 않게 묶었어요", "valign": "표 칸 정렬을 고쳤어요",
+            "fit": "쪽에 맞게 줄 간격·자간을 다듬었어요", "finalize": "확정본을 한글 파일로 저장했어요", "verify": "마지막 검사를 했어요",
+            "delete": f"문단 {len([x for x in a[2:] if re.fullmatch(r'p[0-9]+', x)])}개를 지웠어요"}.get(cmd)
+
+
 WAIT_PAGE = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>그리는 중</title>
 <style>body{margin:0;height:100vh;display:grid;place-items:center;font:15px/1.6 -apple-system,"Malgun Gothic",sans-serif;color:#4a4d58;background:#f6f7fa}
 .o{width:44px;height:44px;border-radius:50%;background:conic-gradient(#5a6d9c,#93a3c9,#c9d3ec,#5a6d9c);animation:s 1.4s linear infinite;margin:0 auto 14px;position:relative}
@@ -2435,11 +2821,28 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 return self._send(200, json.dumps({"v": ver, "ready": flags["ready"], "done": False}))
             if p in ("/", "/index.html"):
                 return self._send(200, page_box["html"], "text/html")
+            if p == "/progress":
+                return self._send(200, _progress_get(ses.rec, self.path))
+            if p == "/cmp":   # 판 비교: 지난 판 쪽 그림과 바뀐 곳
+                if not flags["ready"]:
+                    return self._send(503, '{"ok":false,"reason":"아직 그리는 중입니다"}')
+                try:
+                    n = int(re.search(r"v=(\d+)", self.path).group(1))
+                    res = ses.compare(n, latest["st"]["rows"])
+                except Exception as e:  # noqa: BLE001
+                    res = {"ok": False, "reason": f"지난 판을 그리지 못했습니다: {e}"}
+                return self._send(200, json.dumps(res, ensure_ascii=False))
             if p == "/worries":   # 고민 목록: 사이트 것(3초 안) 아니면 플러그인 안의 것
                 return self._send(200, json.dumps(_worries_remote() or _worries_local(), ensure_ascii=False))
             self._send(404, "{}")
 
         def do_POST(self):
+            if self.path == "/answer":   # 대기 서버가 내려간 틈에 온 질문 답도 받는다
+                try:
+                    ok = write_answer(ses.rec, self._json())
+                except Exception:  # noqa: BLE001
+                    ok = False
+                return self._send(200 if ok else 409, json.dumps({"ok": ok}))
             if self.path == "/worry":   # 고민 상담 답(새 판을 그리는 중에도 받는다)
                 try:
                     ok = record_worry(self._json())
@@ -2453,9 +2856,11 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
             except Exception:
                 return self._send(400, "{}")
             if self.path == "/edit":
-                ok = ses.apply_edit(body.get("pid"), body.get("text", ""))
+                ok, why = ses.apply_edit(body.get("pid"), body.get("text", ""), body.get("old"), bool(body.get("unlock")))
                 if not ok:
-                    return self._send(409, json.dumps({"ok": False, "reason": "마감된 문단이거나 찾을 수 없습니다"}, ensure_ascii=False))
+                    msg = {"locked": "마감한 문장이라 고치지 않았어요. 마감을 풀고 고칠 수 있어요.",
+                           "notfound": "그 문장을 작업본에서 찾지 못했어요. 화면을 새 판으로 맞췄으니 다시 고쳐 주세요."}[why]
+                    return self._send(409, json.dumps({"ok": False, "code": why, "reason": msg, "state": ses.state(ver, changed, lock_warn) if why == "notfound" else None}, ensure_ascii=False))
                 if body.get("render") is False:   # 연달아 고칠 때는 마지막에 한 번만 그린다
                     return self._send(200, '{"ok":true}')
                 s2 = ses.state(ver, changed, lock_warn)
@@ -2475,12 +2880,23 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
                 return self._send(200, json.dumps({"ok": True, "state": {"warnings": s2["warnings"]}}, ensure_ascii=False))
             if self.path == "/feedback":
                 note_sent(ses.rec, body, (latest.get("st") or {}).get("pages", 1))
+                cs_ = [c for c in body.get("comments", []) or [] if isinstance(c, dict)]
+                bits = [f"의견 {len(cs_)}개" if cs_ else "", f"답 {len(body.get('answers') or [])}개" if body.get("answers") else "",
+                        "전체 의견" if str(body.get("overall", "")).strip() else "", f"직접 고친 곳 {len(ses.edited)}곳" if ses.edited else ""]
+                progress_reset(ses.rec, ("확정 요청을 받았어요" if body.get("action") == "confirm" else "보낸 것을 받았어요") + "".join(f" · {b}" for b in bits if b))
+                progress(ses.path, "Claude가 읽고 고칠 곳을 정하는 중", "now")
+                try:
+                    open(os.path.join(ses.rec, "page.html"), "w", encoding="utf-8").write(page_box["html"])   # 기다리다 새로 고쳐도 같은 화면
+                except OSError:
+                    pass
                 got.update(body)
                 self._send(200, '{"ok":true}')
                 done.set()
                 return
             self._send(404, "{}")
 
+    # 0) 지난 판 뒤에 띄운 대기 서버가 같은 주소를 쥐고 있으면 내린다
+    stop_relay(ses.rec)
     # 1) 정해진 포트를 먼저 연다(그리는 동안에도 열린 화면이 「그리는 중」을 알 수 있게)
     srv = None
     for p in (_fixed_port(os.path.dirname(ses.dir)), 0):
@@ -2491,6 +2907,11 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
             continue
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"시안 주소: {url}", flush=True)
+    try:
+        json.dump({"port": srv.server_address[1], "ver": ver}, open(os.path.join(ses.rec, "serve.json"), "w", encoding="utf-8"))
+    except OSError:
+        pass
+    progress(ses.path, f"v{ver} 쪽 그림을 그리는 중", "now")
     flags["started"] = _t.time()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
@@ -2509,6 +2930,8 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
     vt, wz = _versions_text(ses.rec, ver - 1), _worries_local()
     page_box["html"] = build_page(st, vt, wz)
     flags["ready"] = True
+    if ver > 1 and st["view"]["kind"] in ("rhwp", "hangul"):   # 「비교」를 누르면 바로 뜨게 지난 판을 미리 그려 둔다
+        threading.Thread(target=lambda: _quiet(ses.old_view, ver - 1), daemon=True).start()
     took = take_sent(ses.rec)   # 지난번 「AI 수정 요청」부터 이 판이 화면에 뜰 때까지 걸린 시간(다음 어림에 씀)
     if took and eta_calibration() != st.get("eta"):
         st["eta"] = eta_calibration()
@@ -2519,13 +2942,20 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
         _t.sleep(3.5)
         if flags["last_poll"] < flags["started"]:
             webbrowser.open(url)
+    progress(ses.path, f"v{ver} 판이 나왔어요", "ok")
     finished = done.wait(timeout_min * 60)
     _t.sleep(0.3)   # 화면이 「보냈어요」를 받을 틈
+    port_ = srv.server_address[1]
     srv.shutdown()
     srv.server_close()
+    relay_ok = spawn_relay(ses.path, port_, ver, "confirm" if got.get("action") == "confirm" else "feedback") if finished else False
     st = latest["st"]
     result = {"ok": True, "version": ver, "worksheet": ses.path, "url": url, "pages_render": st["pages"],
               "warnings": st["warnings"], "edited": ses.edited}
+    if finished:
+        result["screen"] = ("검토 화면이 기다리는 동안 고치는 명령마다 「한 일」이 한 줄씩 뜬다. 사용자에게 물을 것이 생기면 AskUserQuestion 대신 "
+                            "`paper.py ask <작업본> @물음.json`(백그라운드)으로 화면에 띄운다." if relay_ok else
+                            "대기 화면 연결을 띄우지 못했다. 물을 것은 AskUserQuestion으로 채팅에서 묻는다.")
     if not finished:
         result["event"] = "timeout"
         return result
@@ -2541,7 +2971,7 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
         if txt not in locks:
             locks.append(txt)
     locks = [x for x in locks if x not in set(got.get("unlock", []))]
-    ses.save_locks(locks)
+    ses.save_locks(locks, auto=set(ses.auto_locks()) - set(got.get("lock", [])))
     if "fixed" in got:
         json.dump(got["fixed"], open(ses.fixed_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     for c in got["comments"]:   # 작업기록에서 「어느 문장의 의견인지」 보이게(묶음이면 범위 이름도)
@@ -2558,7 +2988,7 @@ def cmd_serve(path, open_browser=True, timeout_min=180):
     result.update({
         "event": "confirm" if confirm else "feedback",
         "comments": [dict({"pid": c["pid"], "no": rowno.get(c["pid"], {}).get("no"), "page": rowno.get(c["pid"], {}).get("page"),
-                           "para": (by.get(c["pid"]) or {}).get("text", "")[:60], "text": c["text"]},
+                           "para": (by.get(c["pid"]) or {}).get("text", "")[:400], "text": c["text"]},
                           **({"pids": c["pids"], "range": c.get("range", ""), "paras_count": len(c["pids"]),
                               "nos": [rowno.get(x, {}).get("no") for x in c["pids"]]} if c.get("pids") else {}))
                      for c in got.get("comments", [])],
@@ -2767,6 +3197,7 @@ def cmd_finish(path, final, keep=False, wait_s=12):
     final = os.path.abspath(final)
     if not os.path.exists(final):
         return {"ok": False, "reason": f"최종 한글 파일이 없습니다: {final}"}
+    stop_relay(os.path.join(ses_dir, ".기록"))   # 확정을 기다리던 대기 서버가 주소를 쥐고 있으면 내린다(시안 폴더를 옮기기 전에)
     out_dir = os.path.dirname(final)
     _refresh_preview_text(final)
     rec_html = os.path.join(out_dir, "작업기록.html")
@@ -2794,6 +3225,14 @@ def cmd_finish(path, final, keep=False, wait_s=12):
             pass
 
         def do_GET(self):
+            if self.path.split("?")[0] == "/progress":
+                b = json.dumps({"lines": [], "n": 0, "ask": None}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
             if self.path.split("?")[0] == "/worries":
                 b = json.dumps(_worries_local(), ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
@@ -2863,6 +3302,10 @@ def main():
         print("\n".join(out) or __doc__)
         return 0
     cmd, path = a[0], (a[1] if len(a) > 1 else "")
+    opt = lambda n, d=None: a[a.index(n) + 1] if n in a and a.index(n) + 1 < len(a) else d
+    if cmd == "relay":
+        cmd_relay(path, int(opt("--port", "0")), int(opt("--ver", "0")), opt("--kind", "feedback"))
+        return 0
     if cmd == "ready":
         res = cmd_ready(path or os.getcwd())
         print(json.dumps(res, ensure_ascii=False), flush=True)
@@ -2916,17 +3359,32 @@ def main():
                 res = cmd_arrange_full(path, spec, fresh="--fresh" in a)
             else:
                 res = blocks.cmd_table(path, a[2], spec)
+    elif cmd == "note":   # 검토 화면의 「한 일」 목록에 한 줄(선택)
+        progress(path, " ".join(a[2:]), "ok")
+        res = {"ok": True}
+    elif cmd == "ask":
+        if "--cancel" in a:
+            res = cmd_ask(path, {}, cancel=True)
+        else:
+            arg = a[2] if len(a) > 2 else "{}"
+            if arg.startswith("@") or (os.path.exists(arg) and arg.lower().endswith(".json")):
+                arg = open(arg.lstrip("@"), encoding="utf-8-sig").read()
+            res = cmd_ask(path, json.loads(arg), float(opt("--wait", "600")))
     elif cmd == "set":
         arg = a[2]
         if arg.startswith("@") or (os.path.exists(arg) and arg.lower().endswith(".json")):
             arg = open(arg.lstrip("@"), encoding="utf-8-sig").read()
         ch_ = json.loads(arg)
+        note_ = ch_.pop("_note", None) if isinstance(ch_, dict) else None   # 「한 일」에 보일 한 줄(선택)
         paras0 = model(path)[2]
         before_n = len(paras0)
         ch_, amb = resolve_text_keys(paras0, ch_)
         # 하나라도 애매하면 아무것도 바꾸지 않는다(일부만 바뀐 채 ok:false가 나와 헷갈렸다)
         missing = set_texts(path, ch_) if not amb else []
         res = {"ok": not missing and not amb, "missing": missing}
+        if res["ok"]:
+            first_ = next((str(v) for v in ch_.values() if NORM.sub("", str(v))), "")
+            progress(path, note_ or (f"문장 {len(ch_)}곳을 고쳤어요" + (f" · 「{re.sub(chr(10), ' ', first_)[:40]}」" if first_ else "")), "ok")
         if amb:
             res["ambiguous"] = amb
             res["ambiguous_note"] = "글 조각으로 찾은 문단이 없거나 여럿입니다. 아무것도 바꾸지 않았습니다 — 더 긴 조각이나 pid로 고쳐 다시 주세요."
@@ -2972,6 +3430,10 @@ def main():
         res = {"ok": False, "reason": f"알 수 없는 명령: {cmd} (python paper.py --help)"}
         print(json.dumps(res, ensure_ascii=False), flush=True)
         return 1
+    if isinstance(res, dict) and res.get("ok") is not False:
+        d_ = describe_cmd(cmd, a, res)
+        if d_:
+            progress(path, d_, "ok")
     if cmd in ("clone", "delete", "clone-row", "delete-row", "clone-col", "delete-col") and isinstance(res, dict) and res.get("ok") is not False:
         try:   # 구조를 바꾸면 pid가 밀린다: 새 목록을 같이 줘서 paras를 또 부르지 않게
             _, d_, ps_ = model(path)
