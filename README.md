@@ -13,7 +13,7 @@
 </div>
 
 > [!NOTE]
-> **포항고등학교 버전**입니다. [원본 플러그인](https://github.com/seungyeon980808-pixel/school-gongmun-plugin)에 포항고등학교 정보(`plugins/school-gongmun/skills/school-gongmun/references/우리학교.md`)를 기본으로 넣었습니다. 이 버전을 쓰려면 아래 「플러그인을 직접 설치하려면」의 명령으로 설치하세요. 공문서 만들기 페이지의 프롬프트는 원본 플러그인을 설치합니다.
+> **포항고등학교 버전**입니다. [원본 플러그인](https://github.com/seungyeon980808-pixel/school-gongmun-plugin)에 포항고등학교 정보(`plugins/school-gongmun/skills/school-gongmun/references/우리학교-기본값.md`)를 기본으로 넣었습니다. 이 버전을 쓰려면 아래 「플러그인을 직접 설치하려면」의 명령으로 설치하세요. 공문서 만들기 페이지의 프롬프트는 원본 플러그인을 설치합니다.
 
 ## 이렇게 만들어집니다
 
