@@ -12,6 +12,9 @@
 
 </div>
 
+> [!NOTE]
+> **포항고등학교 버전**입니다. [원본 플러그인](https://github.com/seungyeon980808-pixel/school-gongmun-plugin)에 포항고등학교 정보(`plugins/school-gongmun/skills/school-gongmun/references/우리학교.md`)를 기본으로 넣었습니다. 이 버전을 쓰려면 아래 「플러그인을 직접 설치하려면」의 명령으로 설치하세요. 공문서 만들기 페이지의 프롬프트는 원본 플러그인을 설치합니다.
+
 ## 이렇게 만들어집니다
 
 <img src="docs/assets/draft-to-hwpx.png" alt="왼쪽은 한글이 그린 시안 쪽 그림, 오른쪽은 의견·마감·고정 사항 창">
@@ -82,7 +85,7 @@
 
 Claude Code 입력창에 차례로 붙여 넣습니다.
 ```
-/plugin marketplace add seungyeon980808-pixel/school-gongmun-plugin
+/plugin marketplace add pongdaaaaaa/school-gongmun-plugin
 /plugin install school-gongmun@school-gongmun
 ```
 그다음 문서를 만들 폴더에서 바로 말해도 됩니다.
